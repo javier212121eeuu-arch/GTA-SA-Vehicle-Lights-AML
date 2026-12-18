@@ -2,6 +2,7 @@
 #include <aml-psdk/game_sa/Events.h>
 #include <aml-psdk/game_sa/entity/PlayerPed.h>
 #include <aml-psdk/game_sa/entity/Vehicle.h>
+#include <aml-psdk/game_sa/engine/PointLights.h>
 #include <aml-psdk/game_sa/engine/RsGlobal.h>
 #include <aml-psdk/game_sa/engine/Sprite2d.h>
 #include <aml-psdk/gta_base/Rect.h>
@@ -24,6 +25,34 @@ namespace {
         CPlayerPed* player = FindPlayerPed(-1);
         if (!player || !player->bInVehicle || !player->m_pVehicle) return nullptr;
         return player;
+    }
+
+    void AddAuxiliaryHeadlights(CVehicle* vehicle) {
+        if (!vehicle || !vehicle->GetMatrix()) return;
+        if (g_mode != LightMode::High && g_mode != LightMode::Fog) return;
+
+        // Use the game's documented point-light API rather than fixed addresses.
+        // Vehicle matrix axes are used to place one light at each headlamp.
+        const CVector position = vehicle->GetPosition();
+        const CVector right = vehicle->GetRight();
+        const CVector forward = vehicle->GetForward();
+        const CVector up = vehicle->GetUp();
+        const float lateral = 0.42f;
+        const float forwardOffset = 1.55f;
+        const float height = 0.48f;
+        const float range = (g_mode == LightMode::High) ? 72.0f : 27.0f;
+        const float intensity = (g_mode == LightMode::High) ? 1.15f : 0.72f;
+        const CVector direction = forward;
+
+        const CVector leftLamp = position - right * lateral + forward * forwardOffset + up * height;
+        const CVector rightLamp = position + right * lateral + forward * forwardOffset + up * height;
+
+        // FOG mode uses a shorter, softer light with the engine fog contribution.
+        const u8 fog = (g_mode == LightMode::Fog) ? FOGEFF_ON : FOGEFF_OFF;
+        CPointLights::AddLight(PLTYPE_SPOTLIGHT, leftLamp, direction, range,
+            intensity, intensity, intensity, fog, false, vehicle);
+        CPointLights::AddLight(PLTYPE_SPOTLIGHT, rightLamp, direction, range,
+            intensity, intensity, intensity, fog, false, vehicle);
     }
 
     void ApplyMode(CVehicle* vehicle) {
@@ -146,5 +175,6 @@ ON_MOD_LOAD() {
             g_mode = current->bLightsOn ? LightMode::Low : LightMode::Off;
         }
         ApplyMode(current);
+        AddAuxiliaryHeadlights(current);
     };
 }
