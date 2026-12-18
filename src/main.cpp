@@ -461,7 +461,7 @@ namespace {
                 SetDefaultLayout(sw,sh); SaveLayout(sh); g_editMode=false; Log("configuracion: restablecida; edicion finalizada"); return;
             }
             for(int i=0;i<kButtonCount;++i) if(Hit(tx,ty,g_buttons[i].x,g_buttons[i].y,g_buttons[i].size)) {
-                g_pressedButton=i; g_dragOffsetX=tx-g_buttons[i].x; g_dragOffsetY=ty-g_buttons[i].y; break;
+                g_pressedButton=i; g_dragOffsetX=tx-g_buttons[i].x; g_dragOffsetY=ty-g_buttons[i].y; g_dragging=g_editMode; break;
             }
             return;
         }
@@ -480,10 +480,15 @@ namespace {
                 const long held=std::chrono::duration_cast<std::chrono::milliseconds>(now-g_pressStarted).count();
                 if(!g_editMode&&held>=500) { g_editMode=true; Log("edicion: iniciada boton=%d",g_pressedButton); }
                 else if(g_editMode) {
-                    if(std::fabs(tx-g_buttons[g_pressedButton].x-g_buttons[g_pressedButton].size*0.5f)<g_buttons[g_pressedButton].size*0.35f && std::fabs(ty-g_buttons[g_pressedButton].y-g_buttons[g_pressedButton].size*0.5f)<g_buttons[g_pressedButton].size*0.35f) {
-                        g_buttons[g_pressedButton].size=std::min(100.0f*(sh/448.0f),g_buttons[g_pressedButton].size+5.0f*(sh/448.0f));
-                        Log("edicion: tamano boton=%d nuevo=%.1f",g_pressedButton,g_buttons[g_pressedButton].size);
-                    }
+                    const float localX=tx-g_buttons[g_pressedButton].x;
+                    const float localY=ty-g_buttons[g_pressedButton].y;
+                    const float edge=g_buttons[g_pressedButton].size*0.22f;
+                    const float delta=5.0f*(sh/448.0f);
+                    if(localX<edge||localY<edge||localX>g_buttons[g_pressedButton].size-edge||localY>g_buttons[g_pressedButton].size-edge)
+                        g_buttons[g_pressedButton].size=std::max(24.0f*(sh/448.0f),g_buttons[g_pressedButton].size-delta);
+                    else
+                        g_buttons[g_pressedButton].size=std::min(100.0f*(sh/448.0f),g_buttons[g_pressedButton].size+delta);
+                    Log("edicion: tamano boton=%d nuevo=%.1f",g_pressedButton,g_buttons[g_pressedButton].size);
                     SaveLayout(sh);
                 }
                 else {
