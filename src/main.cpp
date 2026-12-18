@@ -3,17 +3,19 @@
 #include <aml-psdk/game_sa/entity/PlayerPed.h>
 #include <aml-psdk/game_sa/entity/Vehicle.h>
 #include <aml-psdk/game_sa/engine/PointLights.h>
+#include <aml-psdk/game_sa/engine/Shadows.h>
 #include <aml-psdk/game_sa/engine/RsGlobal.h>
 #include <aml-psdk/game_sa/engine/Sprite2d.h>
 #include <aml-psdk/gta_base/Rect.h>
 #include <aml-psdk/gta_base/RGBA.h>
 
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 
 #include "LightMode.h"
 
-MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.2, Jhonny)
+MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.3, Jhonny)
 
 namespace {
     // El log se escribe en varias carpetas a la vez; la que exista, queda.
@@ -49,10 +51,79 @@ namespace {
     constexpr float kGap = 7.0f;
     constexpr float kBottomMargin = 10.0f;
 
+    // ---- Ajustes del haz proyectado en el piso (puedes cambiar estos números) ----
+    constexpr float kBeamFlip = 1.0f;        // pon -1.0f si el haz sale hacia atrás
+    constexpr float kBeamStart = 1.7f;       // dónde empieza el haz, delante del centro del carro
+    constexpr float kHighHalfLength = 9.0f;  // HIGH: largo (mitad)
+    constexpr float kHighHalfWidth = 2.2f;   // HIGH: ancho (mitad)
+    constexpr float kFogHalfLength = 5.0f;   // FOG: más corto
+    constexpr float kFogHalfWidth = 3.2f;   // FOG: más ancho
+    constexpr unsigned char kHighR = 110, kHighG = 115, kHighB = 140;  // color/brillo HIGH
+    constexpr unsigned char kFogR = 120, kFogG = 100, kFogB = 60;      // color/brillo FOG
+
     CPlayerPed* GetPlayerInVehicle() {
         CPlayerPed* player = FindPlayerPed(-1);
         if (!player || !player->bInVehicle || !player->m_pVehicle) return nullptr;
         return player;
+    }
+
+    // Textura de faros del propio juego (la misma del haz nativo).
+    RwTexture* GetHeadlightTexture() {
+        static bool tried = false;
+        static RwTexture** holder = nullptr;
+        if (!tried) {
+            tried = true;
+            holder = GetMainLibrarySymbol<RwTexture**>("gpShadowHeadLightsTex");
+            Log("textura de faros: simbolo gpShadowHeadLightsTex=%p", static_cast<void*>(holder));
+        }
+        return holder ? *holder : nullptr;
+    }
+
+    // Haz con textura proyectado sobre la pista, uno por faro.
+    void AddGroundBeams(CVehicle* vehicle) {
+        if (!vehicle || !vehicle->GetMatrix()) return;
+        if (g_mode != LightMode::High && g_mode != LightMode::Fog) return;
+
+        RwTexture* tex = GetHeadlightTexture();
+        if (!tex) return;
+
+        const bool high = (g_mode == LightMode::High);
+        const float halfLen = high ? kHighHalfLength : kFogHalfLength;
+        const float halfWid = high ? kHighHalfWidth : kFogHalfWidth;
+        const unsigned char r = high ? kHighR : kFogR;
+        const unsigned char g = high ? kHighG : kFogG;
+        const unsigned char b = high ? kHighB : kFogB;
+
+        const CVector position = vehicle->GetPosition();
+        const CVector right = vehicle->GetRight();
+        const CVector forward = vehicle->GetForward();
+
+        // Direcciones aplanadas al piso (X,Y).
+        float fx = forward.x, fy = forward.y;
+        float rx = right.x, ry = right.y;
+        const float fl = std::sqrt(fx * fx + fy * fy);
+        const float rl = std::sqrt(rx * rx + ry * ry);
+        if (fl < 0.01f || rl < 0.01f) return;
+        fx /= fl; fy /= fl; rx /= rl; ry /= rl;
+
+        const float lateral = 0.42f;
+        for (int side = -1; side <= 1; side += 2) {
+            CVector center;
+            center.x = position.x + rx * (lateral * side) + fx * (kBeamStart + halfLen);
+            center.y = position.y + ry * (lateral * side) + fy * (kBeamStart + halfLen);
+            center.z = position.z;
+
+            const int id = 0x4C4900 + (side > 0 ? 2 : 1);
+            CShadows::StoreCarLightShadow(vehicle, id, tex, &center,
+                fx * halfLen * kBeamFlip, fy * halfLen * kBeamFlip,
+                rx * halfWid, ry * halfWid, r, g, b, 7.0f);
+        }
+
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Log("haz en el piso: primera llamada (textura=%p)", static_cast<void*>(tex));
+        }
     }
 
     void AddAuxiliaryHeadlights(CVehicle* vehicle) {
@@ -161,8 +232,6 @@ namespace {
             Log("touch #%u action=%d x=%d y=%d pantalla=%dx%d", g_touchCalls, actionType, x, y,
                 static_cast<int>(RsGlobal.maximumWidth), static_cast<int>(RsGlobal.maximumHeight));
         }
-        // Ya no se filtra por tipo de toque: cada botón fija un modo concreto,
-        // así que repetir el toque no hace daño.
         CPlayerPed* player = GetPlayerInVehicle();
         if (!player) return;
 
@@ -190,7 +259,7 @@ namespace {
 }
 
 ON_MOD_LOAD() {
-    Log("==== VehicleLights 0.1.2: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
+    Log("==== VehicleLights 0.1.3: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
 
     Events::drawHudEvent += []() {
         ++g_hudCalls;
@@ -231,6 +300,7 @@ ON_MOD_LOAD() {
         }
         ApplyMode(current);
         AddAuxiliaryHeadlights(current);
+        AddGroundBeams(current);
 
         if (logNow) {
             Log("  en carro: modo=%s override=%d lucesOn=%d", LightModeLabel(g_mode),
