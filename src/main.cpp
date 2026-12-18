@@ -3,7 +3,7 @@
 #include <aml-psdk/game_sa/entity/PlayerPed.h>
 #include <aml-psdk/game_sa/entity/Vehicle.h>
 #include <aml-psdk/game_sa/engine/RsGlobal.h>
-#include <aml-psdk/engine/Sprite2d.h>
+#include <aml-psdk/game_sa/engine/Sprite2d.h>
 #include <aml-psdk/gta_base/Rect.h>
 #include <aml-psdk/gta_base/RGBA.h>
 
