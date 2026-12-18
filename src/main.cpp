@@ -20,6 +20,9 @@
 #include <sys/types.h>
 #include <unistd.h>
 #include <chrono>
+#include <string>
+#include <vector>
+#include <sstream>
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -383,28 +386,248 @@ namespace {
         for(int i=0;i<kButtonCount;++i) g_buttons[i]={start+i*(size+gap),y,size};
     }
 
-    void LoadLayout(float sw,float sh) {
-        if(g_layoutLoaded) return;
-        g_layoutLoaded=true; SetDefaultLayout(sw,sh);
-        FILE* f=g_configPath[0]?std::fopen(g_configPath,"r"):nullptr;
-        if(!f) { Log("configuracion: no encontrada; valores por defecto"); return; }
-        const float scale=sh/448.0f; int loaded=0;
-        for(int i=0;i<kButtonCount;++i) {
-            float x,y,z;
-            if(std::fscanf(f,"%f %f %f",&x,&y,&z)==3&&z>=24.0f&&z<=100.0f) {
-                g_buttons[i]={x*scale,y*scale,z*scale}; ++loaded;
+    std::string TrimConfigLine(const std::string& value) {
+        const std::size_t first = value.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return "";
+        const std::size_t last = value.find_last_not_of(" \t\r\n");
+        return value.substr(first, last - first + 1);
+    }
+
+    bool ParseLegacyLayoutLine(const std::string& line, float& x, float& y, float& size) {
+        return std::sscanf(line.c_str(), "%f %f %f", &x, &y, &size) == 3;
+    }
+
+    bool CopyConfigBackup() {
+        if (!g_configPath[0]) return false;
+        char backup[700];
+        std::snprintf(backup, sizeof(backup), "%s.bak", g_configPath);
+        struct stat st {};
+        if (stat(backup, &st) == 0) return true;
+        FILE* source = std::fopen(g_configPath, "rb");
+        if (!source) return false;
+        FILE* destination = std::fopen(backup, "wb");
+        if (!destination) { std::fclose(source); return false; }
+        char buffer[4096];
+        std::size_t count = 0;
+        bool ok = true;
+        while ((count = std::fread(buffer, 1, sizeof(buffer), source)) > 0) {
+            if (std::fwrite(buffer, 1, count, destination) != count) { ok = false; break; }
+        }
+        if (std::ferror(source)) ok = false;
+        if (std::fflush(destination) != 0) ok = false;
+        if (std::fclose(source) != 0) ok = false;
+        if (std::fclose(destination) != 0) ok = false;
+        if (!ok) std::remove(backup);
+        return ok;
+    }
+
+    bool WriteConfigAtomically(const std::vector<std::string>& lines) {
+        if (!g_configPath[0]) return false;
+        char temporary[700];
+        std::snprintf(temporary, sizeof(temporary), "%s.tmp", g_configPath);
+        FILE* output = std::fopen(temporary, "wb");
+        if (!output) return false;
+        bool ok = true;
+        for (const std::string& line : lines) {
+            if (std::fwrite(line.data(), 1, line.size(), output) != line.size() ||
+                std::fwrite("\n", 1, 1, output) != 1) { ok = false; break; }
+        }
+        if (std::fflush(output) != 0) ok = false;
+        if (fsync(fileno(output)) != 0) ok = false;
+        if (std::fclose(output) != 0) ok = false;
+        if (ok && std::rename(temporary, g_configPath) == 0) return true;
+        std::remove(temporary);
+        return false;
+    }
+
+    const char* kButtonSections[kButtonCount] = {
+        "BOTON_BAJAS", "BOTON_APAGADO", "BOTON_ALTAS", "BOTON_NIEBLA", "BOTON_SALUDO"
+    };
+
+    void SetConfigValue(std::vector<std::string>& lines, const char* section, const char* key, const char* value) {
+        const std::string sectionHeader = std::string("[") + section + "]";
+        bool inSection = false;
+        std::size_t insertAt = lines.size();
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            const std::string trimmed = TrimConfigLine(lines[i]);
+            if (trimmed.size() >= 2 && trimmed.front() == '[' && trimmed.back() == ']') {
+                if (inSection) { insertAt = i; break; }
+                inSection = (trimmed == sectionHeader);
+            } else if (inSection) {
+                const std::size_t equals = trimmed.find('=');
+                if (equals != std::string::npos && TrimConfigLine(trimmed.substr(0, equals)) == key) {
+                    lines[i] = std::string(key) + "=" + value;
+                    return;
+                }
             }
         }
-        std::fclose(f); Log("configuracion: cargada=%d/%d archivo=%s",loaded,kButtonCount,g_configPath);
+        if (!inSection) {
+            if (!lines.empty() && !TrimConfigLine(lines.back()).empty()) lines.push_back("");
+            lines.push_back(sectionHeader);
+            insertAt = lines.size();
+        }
+        lines.insert(lines.begin() + insertAt, std::string(key) + "=" + value);
+    }
+
+    void EnsureConfigDefaults(std::vector<std::string>& lines) {
+        SetConfigValue(lines, "GENERAL", "version", "1");
+        SetConfigValue(lines, "TEXTURAS", "directory", "textures");
+        SetConfigValue(lines, "CONTROLES", "edit_mode", "0");
+        SetConfigValue(lines, "SALUDO", "duration_ms", "200");
+        for (int i = 0; i < kButtonCount; ++i) {
+            char value[64];
+            std::snprintf(value, sizeof(value), "%.2f", kButtonSize);
+            SetConfigValue(lines, kButtonSections[i], "size", value);
+            SetConfigValue(lines, kButtonSections[i], "x", "0");
+            SetConfigValue(lines, kButtonSections[i], "y", "0");
+        }
+    }
+
+    bool ReadConfigLines(std::vector<std::string>& lines) {
+        FILE* input = g_configPath[0] ? std::fopen(g_configPath, "rb") : nullptr;
+        if (!input) return false;
+        char buffer[2048];
+        while (std::fgets(buffer, sizeof(buffer), input)) {
+            std::string line(buffer);
+            while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+            lines.push_back(line);
+        }
+        const bool ok = !std::ferror(input);
+        std::fclose(input);
+        return ok;
+    }
+
+    bool LoadOrMigrateConfig(float sw, float sh) {
+        std::vector<std::string> lines;
+        if (!ReadConfigLines(lines)) return false;
+        bool hasIniSection = false;
+        for (const std::string& line : lines) {
+            const std::string trimmed = TrimConfigLine(line);
+            if (trimmed.size() >= 2 && trimmed.front() == '[' && trimmed.back() == ']') {
+                hasIniSection = true;
+                break;
+            }
+        }
+
+        bool migratedLegacy = false;
+        if (!hasIniSection && !lines.empty()) {
+            std::vector<ButtonLayout> legacy;
+            for (const std::string& line : lines) {
+                if (TrimConfigLine(line).empty()) continue;
+                float x = 0.0f, y = 0.0f, size = 0.0f;
+                if (!ParseLegacyLayoutLine(line, x, y, size) || size < 24.0f || size > 100.0f) {
+                    legacy.clear();
+                    break;
+                }
+                legacy.push_back({x, y, size});
+            }
+            if (!legacy.empty()) {
+                if (!CopyConfigBackup()) {
+                    Log("configuracion: migracion cancelada; no se pudo crear config.ini.bak");
+                    return false;
+                }
+                lines.clear();
+                for (int i = 0; i < kButtonCount; ++i) {
+                    const ButtonLayout b = (i < static_cast<int>(legacy.size())) ? legacy[i] : g_buttons[i];
+                    char value[64];
+                    std::snprintf(value, sizeof(value), "%.2f", b.x);
+                    SetConfigValue(lines, kButtonSections[i], "x", value);
+                    std::snprintf(value, sizeof(value), "%.2f", b.y);
+                    SetConfigValue(lines, kButtonSections[i], "y", value);
+                    std::snprintf(value, sizeof(value), "%.2f", b.size);
+                    SetConfigValue(lines, kButtonSections[i], "size", value);
+                }
+                migratedLegacy = true;
+            }
+        }
+
+        if (!hasIniSection && !migratedLegacy) lines.clear();
+        EnsureConfigDefaults(lines);
+        if (migratedLegacy || !hasIniSection) {
+            if (!WriteConfigAtomically(lines)) {
+                Log("configuracion: error escribiendo migracion atomica errno=%d", errno);
+                return false;
+            }
+            Log("configuracion: migracion formato anterior completada; respaldo=config.ini.bak");
+        }
+
+        const float scale = sh / 448.0f;
+        for (int i = 0; i < kButtonCount; ++i) {
+            bool gotX = false, gotY = false, gotSize = false;
+            float x = 0.0f, y = 0.0f, size = 0.0f;
+            std::string currentSection;
+            for (const std::string& raw : lines) {
+                const std::string line = TrimConfigLine(raw);
+                if (line.size() >= 2 && line.front() == '[' && line.back() == ']') {
+                    currentSection = line.substr(1, line.size() - 2);
+                    continue;
+                }
+                if (currentSection != kButtonSections[i]) continue;
+                const std::size_t equals = line.find('=');
+                if (equals == std::string::npos) continue;
+                const std::string key = TrimConfigLine(line.substr(0, equals));
+                const std::string value = TrimConfigLine(line.substr(equals + 1));
+                char* end = nullptr;
+                const float parsed = std::strtof(value.c_str(), &end);
+                if (!end || end == value.c_str() || *end != '\0') continue;
+                if (key == "x") { x = parsed; gotX = true; }
+                else if (key == "y") { y = parsed; gotY = true; }
+                else if (key == "size") { size = parsed; gotSize = true; }
+            }
+            if (gotX && gotY && gotSize && size >= 24.0f && size <= 100.0f)
+                g_buttons[i] = {x * scale, y * scale, size * scale};
+        }
+        return true;
+    }
+
+    void LoadLayout(float sw,float sh) {
+        if(g_layoutLoaded) return;
+        g_layoutLoaded=true;
+        SetDefaultLayout(sw,sh);
+        if (!g_configPath[0]) { Log("configuracion: ruta no disponible; valores por defecto"); return; }
+        struct stat st {};
+        if (stat(g_configPath, &st) != 0) {
+            std::vector<std::string> fresh;
+            EnsureConfigDefaults(fresh);
+            if (!WriteConfigAtomically(fresh))
+                Log("configuracion: no se pudo crear config.ini errno=%d", errno);
+            else
+                Log("configuracion: config.ini nuevo creado con secciones predeterminadas");
+            return;
+        }
+        if (!LoadOrMigrateConfig(sw,sh))
+            Log("configuracion: lectura/migracion fallida; se conservan valores por defecto y archivo original");
+        else
+            Log("configuracion: INI cargado; claves ajenas conservadas");
     }
 
     void SaveLayout(float sh) {
         if(!g_configPath[0]) { Log("configuracion: ruta no disponible; no guardada"); return; }
-        FILE* f=std::fopen(g_configPath,"w");
-        if(!f) { Log("configuracion: error guardando errno=%d",errno); return; }
+        std::vector<std::string> lines;
+        if (!ReadConfigLines(lines)) {
+            Log("configuracion: no se pudo leer antes de guardar; no se sobrescribe");
+            return;
+        }
+        if (!CopyConfigBackup()) {
+            Log("configuracion: no se pudo crear/verificar respaldo; guardado cancelado");
+            return;
+        }
         const float scale=sh/448.0f;
-        for(int i=0;i<kButtonCount;++i) std::fprintf(f,"%.2f %.2f %.2f\\n",g_buttons[i].x/scale,g_buttons[i].y/scale,g_buttons[i].size/scale);
-        std::fclose(f); Log("configuracion: guardada archivo=%s",g_configPath);
+        for(int i=0;i<kButtonCount;++i) {
+            char value[64];
+            std::snprintf(value,sizeof(value),"%.2f",g_buttons[i].x/scale);
+            SetConfigValue(lines,kButtonSections[i],"x",value);
+            std::snprintf(value,sizeof(value),"%.2f",g_buttons[i].y/scale);
+            SetConfigValue(lines,kButtonSections[i],"y",value);
+            std::snprintf(value,sizeof(value),"%.2f",g_buttons[i].size/scale);
+            SetConfigValue(lines,kButtonSections[i],"size",value);
+        }
+        EnsureConfigDefaults(lines);
+        if (!WriteConfigAtomically(lines)) {
+            Log("configuracion: error guardando atomico errno=%d",errno);
+            return;
+        }
+        Log("configuracion: guardada atomica; claves ajenas conservadas archivo=%s",g_configPath);
     }
 
     bool IsSupportedVehicle(CVehicle* v) {
