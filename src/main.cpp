@@ -182,6 +182,8 @@ namespace {
         state.attempted = true;
         PrepareTextureDirectory();
         if (!g_textureDirectory[0]) {
+            Log("haz textura elegida: modo=%s ruta=no_disponible resultado=fallback_gpShadowHeadLightsTex",
+                state.label);
             Log("PNG %s: ruta no disponible; usando textura original", state.fileName);
             return GetHeadlightTexture();
         }
@@ -190,6 +192,8 @@ namespace {
         int width = 0, height = 0, sourceChannels = 0;
         stbi_uc* pixels = stbi_load(path, &width, &height, &sourceChannels, 4);
         if (!pixels) {
+            Log("haz textura elegida: modo=%s vehiculo=por_determinar ruta=%s resultado=fallback_gpShadowHeadLightsTex",
+                state.label, path);
             Log("PNG %s: encontrado=no/decode=fallo motivo=%s; usando textura original",
                 state.fileName, stbi_failure_reason() ? stbi_failure_reason() : "desconocido");
             return GetHeadlightTexture();
@@ -222,6 +226,7 @@ namespace {
             return GetHeadlightTexture();
         }
         const int rasterFormat = RwRasterGetFormat(state.texture->raster);
+        Log("haz textura elegida: modo=%s ruta=%s resultado=personalizada", state.label, path);
         Log("PNG %s: encontrado=si dimensiones=%dx%d canales_origen=%d; textura=personalizada; raster_format=0x%X; orden_canales_escrito=RGBA",
             state.fileName, width, height, sourceChannels, rasterFormat);
         return state.texture;
@@ -327,12 +332,34 @@ namespace {
 
     bool IsSupportedVehicle(CVehicle* v);
 
+    const char* VehicleTypeLabel(CVehicle* vehicle) {
+        if (!vehicle) return "ninguno";
+        return vehicle->IsBike() ? "moto" :
+            ((vehicle->IsAutomobile() || vehicle->IsMonsterTruck() || vehicle->IsQuad()) ? "carro" : "no_soportado");
+    }
+
+    const char* ButtonLabel(int index) {
+        static const char* labels[kButtonCount] = {"BAJAS", "OFF", "ALTAS", "NIEBLA", "SALUDO"};
+        return (index >= 0 && index < kButtonCount) ? labels[index] : "ninguno";
+    }
+
     void SetMode(LightMode mode) {
         CPlayerPed* player = GetPlayerInVehicle();
-        if (!player || !IsSupportedVehicle(player->m_pVehicle)) return;
+        if (!player) {
+            Log("diagnostico toque: SetMode rechazado; motivo=jugador_sin_vehiculo; solicitado=%s modo_actual=%s",
+                LightModeLabel(mode), LightModeLabel(g_mode));
+            return;
+        }
+        if (!IsSupportedVehicle(player->m_pVehicle)) {
+            Log("diagnostico toque: SetMode rechazado; motivo=vehiculo_no_soportado tipo=%s solicitado=%s modo_actual=%s",
+                VehicleTypeLabel(player->m_pVehicle), LightModeLabel(mode), LightModeLabel(g_mode));
+            return;
+        }
+        const LightMode previous = g_mode;
         g_mode = mode;
         g_lastVehicle = player->m_pVehicle;
-        Log("SetMode -> %s", LightModeLabel(mode));
+        Log("diagnostico modo: %s -> %s; vehiculo=%s", LightModeLabel(previous),
+            LightModeLabel(g_mode), VehicleTypeLabel(g_lastVehicle));
         ApplyMode(g_lastVehicle);
     }
 
@@ -680,12 +707,16 @@ namespace {
         const float tx=(float)x,ty=(float)y;
         const auto now=std::chrono::steady_clock::now();
         if(actionType==0) {
+            Log("diagnostico toque: DOWN x=%d y=%d vehiculo=%s modo=%s edit_mode=%d",
+                x, y, VehicleTypeLabel(player->m_pVehicle), LightModeLabel(g_mode), g_editMode ? 1 : 0);
             g_pressedButton=-1; g_dragging=false; g_pressStarted=now;
             if(g_editMode&&tx>=10&&tx<=110&&ty>=35&&ty<=70) {
                 SetDefaultLayout(sw,sh); SaveLayout(sh); g_editMode=false; Log("configuracion: restablecida; edicion finalizada"); return;
             }
             for(int i=0;i<kButtonCount;++i) if(Hit(tx,ty,g_buttons[i].x,g_buttons[i].y,g_buttons[i].size)) {
-                g_pressedButton=i; g_dragOffsetX=tx-g_buttons[i].x; g_dragOffsetY=ty-g_buttons[i].y; g_dragging=g_editMode; break;
+                g_pressedButton=i; g_dragOffsetX=tx-g_buttons[i].x; g_dragOffsetY=ty-g_buttons[i].y; g_dragging=g_editMode;
+                Log("diagnostico toque: boton_detectado=%s indice=%d", ButtonLabel(i), i);
+                break;
             }
             return;
         }
@@ -701,6 +732,9 @@ namespace {
         }
         if(actionType==1) {
             if(g_pressedButton>=0) {
+                Log("diagnostico toque: UP boton=%s indice=%d x=%d y=%d vehiculo=%s modo=%s",
+                    ButtonLabel(g_pressedButton), g_pressedButton, x, y,
+                    VehicleTypeLabel(player->m_pVehicle), LightModeLabel(g_mode));
                 const long held=std::chrono::duration_cast<std::chrono::milliseconds>(now-g_pressStarted).count();
                 if(!g_editMode&&held>=500) { g_editMode=true; Log("edicion: iniciada boton=%d",g_pressedButton); }
                 else if(g_editMode) {
@@ -716,6 +750,7 @@ namespace {
                     SaveLayout(sh);
                 }
                 else {
+                    const LightMode modeBeforeTouch = g_mode;
                     switch(g_pressedButton) {
                         case 0:SetMode(LightMode::Low);break;
                         case 1:SetMode(LightMode::Off);break;
@@ -723,6 +758,9 @@ namespace {
                         case 3:SetMode(LightMode::Fog);break;
                         case 4:g_flashActive=true;g_flashUntil=now+std::chrono::milliseconds(200);Log("saludo: destello iniciado duracion_ms=200 modo_anterior=%s",LightModeLabel(g_mode));break;
                     }
+                    Log("diagnostico resultado toque: boton=%s modo_anterior=%s modo_nuevo=%s vehiculo=%s",
+                        ButtonLabel(g_pressedButton), LightModeLabel(modeBeforeTouch), LightModeLabel(g_mode),
+                        VehicleTypeLabel(player->m_pVehicle));
                 }
             }
             g_pressedButton=-1;g_dragging=false;
