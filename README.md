@@ -6,33 +6,23 @@ Mod experimental para GTA San Andreas Android mediante AML / AML-PSDK (ARM64).
 
 - Verde: luces bajas (LOW).
 - Blanco: luces apagadas (OFF).
-- Azul: modo de luces altas (HIGH).
-- Turquesa: modo de neblineros (FOG).
+- Azul: luces altas (HIGH).
+- Turquesa: luces de neblina (FOG).
 
-Los cuatro controles son independientes en la interfaz y recorren la máquina de estados LOW -> OFF -> HIGH -> FOG -> LOW.
+## Implementación
 
-## Estado funcional real
+- Los cuatro controles táctiles seleccionan modos independientes.
+- LOW solicita las luces normales del vehículo.
+- OFF fuerza el apagado mediante el override de CVehicle.
+- HIGH solicita las luces normales y añade dos focos de tipo spotlight mediante CPointLights::AddLight, con mayor alcance e intensidad.
+- FOG añade dos focos de tipo spotlight de menor alcance e intensidad y activa la contribución de niebla del motor.
 
-- [x] Plugin AML ARM64 compilable.
-- [x] Cuatro botones táctiles dibujados en el HUD.
-- [x] Cambio de estado mediante toque.
-- [x] Solicitud nativa de luces encendidas/apagadas usando CVehicle::m_nOverrideLights y bLightsOn.
-- [x] Pruebas automáticas de la máquina de estados de cuatro modos.
-- [ ] Haz HIGH más largo/intenso que LOW.
-- [ ] Haz FOG más ancho y bajo que LOW.
-- [ ] Prueba en dispositivo real con GTA SA 2.10 y revisión de coordenadas táctiles.
+Los focos auxiliares usan la matriz del vehículo para ubicarse junto a los faros y apuntar hacia delante. La apariencia exacta, amplitud y alcance dependen del renderizador de GTA SA Android 2.10 y deben validarse en el teléfono. No es todavía una simulación volumétrica de cono de luz ni se garantiza que el efecto sea idéntico a faros OEM.
 
-**Limitación importante:** el PSDK consultado expone un override de luces del vehículo que permite forzar encendido o apagado, pero no expone un selector nativo separado para haz bajo, alto o neblina. Por eso HIGH y FOG actualmente seleccionan modos diferentes en la interfaz, pero ambos usan el encendido normal del vehículo. No se deben confundir con efectos ópticos ya implementados. Para conseguir haces diferentes hace falta desarrollar y validar un hook/efecto de renderizado específico para el binario Android 2.10.
+## Compatibilidad y validación
 
-## Compatibilidad objetivo
-
-- GTA San Andreas Android 2.10, ARM64 (arm64-v8a).
-- Android Mod Loader (AML).
-- Android NDK y C++17.
+- Objetivo: GTA San Andreas Android 2.10 ARM64 (arm64-v8a) con AML.
 - SDK: https://github.com/AndroidModLoader/aml-psdk
-
-## Pruebas
-
-GitHub Actions compila el plugin ARM64 y ejecuta pruebas de la máquina de estados. El éxito de compilación no garantiza todavía el comportamiento gráfico dentro del juego.
-
-No se usan offsets de PC ni direcciones fijas no verificadas contra el binario Android objetivo.
+- No se usan offsets de PC ni direcciones fijas añadidas manualmente.
+- La compilación y las pruebas de estado no sustituyen la prueba dentro del juego.
+- Si hay parpadeo, exceso de iluminación o cierres, revisar logs y ajustar parámetros de focos auxiliares.
