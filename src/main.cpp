@@ -8,13 +8,36 @@
 #include <aml-psdk/gta_base/Rect.h>
 #include <aml-psdk/gta_base/RGBA.h>
 
+#include <cstdarg>
+#include <cstdio>
+
 #include "LightMode.h"
 
-MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.0, Jhonny)
+MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.1, Jhonny)
 
 namespace {
+    // Log: queda junto a los logs de tus otros mods.
+    const char* kLogPath =
+        "/storage/emulated/0/Android/data/com.rockstargames.gtasa/files/VehicleLights.log";
+
+    __attribute__((format(printf, 1, 2)))
+    void Log(const char* fmt, ...) {
+        FILE* f = std::fopen(kLogPath, "a");
+        if (!f) return;
+        va_list args;
+        va_start(args, fmt);
+        std::vfprintf(f, fmt, args);
+        va_end(args);
+        std::fputc('\n', f);
+        std::fclose(f);
+    }
+
     LightMode g_mode = LightMode::Low;
     CVehicle* g_lastVehicle = nullptr;
+
+    unsigned g_hudCalls = 0;
+    unsigned g_procCalls = 0;
+    unsigned g_touchCalls = 0;
 
     constexpr float kButtonSize = 43.0f;
     constexpr float kGap = 7.0f;
@@ -30,8 +53,6 @@ namespace {
         if (!vehicle || !vehicle->GetMatrix()) return;
         if (g_mode != LightMode::High && g_mode != LightMode::Fog) return;
 
-        // Use the game's documented point-light API rather than fixed addresses.
-        // Vehicle matrix axes are used to place one light at each headlamp.
         const CVector position = vehicle->GetPosition();
         const CVector right = vehicle->GetRight();
         const CVector forward = vehicle->GetForward();
@@ -46,7 +67,6 @@ namespace {
         const CVector leftLamp = position - right * lateral + forward * forwardOffset + up * height;
         const CVector rightLamp = position + right * lateral + forward * forwardOffset + up * height;
 
-        // FOG mode uses a shorter, softer light with the engine fog contribution.
         const u8 fog = (g_mode == LightMode::Fog) ? FOGEFF_ON : FOGEFF_OFF;
         CPointLights::AddLight(PLTYPE_SPOTLIGHT, leftLamp, direction, range,
             intensity, intensity, intensity, fog, false, vehicle);
@@ -57,10 +77,6 @@ namespace {
     void ApplyMode(CVehicle* vehicle) {
         if (!vehicle) return;
 
-        // Android PSDK CVehicle declares m_nOverrideLights:
-        // 0 = normal game behavior, 1 = force vehicle lights OFF, 2 = force ON.
-        // Use the engine override as well as bLightsOn so the vehicle-light
-        // renderer receives an explicit request instead of only a status bit.
         if (g_mode == LightMode::Off) {
             vehicle->m_nOverrideLights = 1;
             vehicle->bLightsOn = false;
@@ -75,6 +91,7 @@ namespace {
         if (!player) return;
         g_mode = mode;
         g_lastVehicle = player->m_pVehicle;
+        Log("SetMode -> %s", LightModeLabel(mode));
         ApplyMode(g_lastVehicle);
     }
 
@@ -93,9 +110,9 @@ namespace {
         CSprite2d::DrawRect(outer, border);
         CSprite2d::DrawRect(inner, fill);
 
-        // Simple headlamp glyph: housing and five beam bars.
+        // Faro: carcasa (corregida: antes estaba al revés) y cuatro rayos.
         const CRGBA glyph(245, 248, 250, 245);
-        CRect housing(x + 24.0f, y + 13.0f, x + 37.0f, y + 35.0f);
+        CRect housing(x + 24.0f, y + 35.0f, x + 37.0f, y + 13.0f);
         CSprite2d::DrawRect(housing, glyph);
         for (int i = 0; i < 4; ++i) {
             float yy = y + 14.0f + i * 6.0f;
@@ -105,6 +122,11 @@ namespace {
     }
 
     void DrawControls() {
+        // CUADRO ROJO DE PRUEBA: se ve siempre, aunque no estés en un carro.
+        // Si lo ves, el mod cargó y el dibujo funciona.
+        CRect test(10.0f, 70.0f, 60.0f, 20.0f);
+        CSprite2d::DrawRect(test, CRGBA(255, 0, 0, 255));
+
         CPlayerPed* player = GetPlayerInVehicle();
         if (!player) return;
 
@@ -130,7 +152,12 @@ namespace {
 
     void HandleTouch(int actionType, int trackNum, int x, int y) {
         (void)trackNum;
-        if (actionType != 0) return; // Android ACTION_DOWN only.
+        ++g_touchCalls;
+        if (g_touchCalls <= 20) {
+            Log("touch #%u action=%d x=%d y=%d pantalla=%dx%d", g_touchCalls, actionType, x, y,
+                static_cast<int>(RsGlobal.maximumWidth), static_cast<int>(RsGlobal.maximumHeight));
+        }
+        if (actionType != 0) return; // Android ACTION_DOWN
         CPlayerPed* player = GetPlayerInVehicle();
         if (!player) return;
 
@@ -158,11 +185,33 @@ namespace {
 }
 
 ON_MOD_LOAD() {
-    Events::drawHudEvent += []() { DrawControls(); };
+    Log("==== VehicleLights 0.1.1: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
+
+    Events::drawHudEvent += []() {
+        ++g_hudCalls;
+        if (g_hudCalls == 1) Log("drawHudEvent: primera llamada (el dibujo funciona)");
+        DrawControls();
+    };
+
     Events::touchScreenEvent += [](int actionType, int trackNum, int x, int y) {
         HandleTouch(actionType, trackNum, x, y);
     };
+
     Events::gameProcessEvent += []() {
+        ++g_procCalls;
+        if (g_procCalls == 1) Log("gameProcessEvent: primera llamada");
+
+        // Estado cada ~300 cuadros, para ver en qué paso falla.
+        if (g_procCalls % 300 == 1) {
+            CPlayerPed* raw = FindPlayerPed(-1);
+            Log("estado: cuadro=%u hud=%u touch=%u jugador=%p", g_procCalls, g_hudCalls,
+                g_touchCalls, static_cast<void*>(raw));
+            if (raw) {
+                Log("  bInVehicle=%d m_pVehicle=%p", static_cast<int>(raw->bInVehicle),
+                    static_cast<void*>(raw->m_pVehicle));
+            }
+        }
+
         CPlayerPed* player = GetPlayerInVehicle();
         if (!player) {
             g_lastVehicle = nullptr;
@@ -172,6 +221,8 @@ ON_MOD_LOAD() {
         if (current != g_lastVehicle) {
             g_lastVehicle = current;
             g_mode = current->bLightsOn ? LightMode::Low : LightMode::Off;
+            Log("nuevo vehiculo %p, modo inicial %s", static_cast<void*>(current),
+                LightModeLabel(g_mode));
         }
         ApplyMode(current);
         AddAuxiliaryHeadlights(current);
