@@ -121,7 +121,6 @@ namespace {
     const char* g_buttonLabels[kButtonTextureCount]={"BAJAS","APAGADO","ALTAS","NIEBLA","SALUDO","AMPLIA"};
     const char* g_effectFiles[3]={"corona_faro.png","destello_saludo.png","reflejo_suelo.png"};
     char g_textureBase[512]={};
-    char g_configPath[640]={};
     std::vector<std::string> g_textureDirectories;
     bool g_textureDirectoryReady=false;
     float g_beamStartMeters=1.0f;
