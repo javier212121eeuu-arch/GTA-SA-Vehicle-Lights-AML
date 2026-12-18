@@ -1,0 +1,27 @@
+#pragma once
+
+#include <cstdint>
+
+enum class LightMode : std::uint8_t {
+    Low = 0,
+    Off = 1,
+    High = 2
+};
+
+constexpr LightMode NextLightMode(LightMode current) noexcept {
+    switch (current) {
+        case LightMode::Low:  return LightMode::Off;
+        case LightMode::Off:  return LightMode::High;
+        case LightMode::High: return LightMode::Low;
+    }
+    return LightMode::Low;
+}
+
+constexpr const char* LightModeLabel(LightMode mode) noexcept {
+    switch (mode) {
+        case LightMode::Low:  return "LOW";
+        case LightMode::Off:  return "OFF";
+        case LightMode::High: return "HIGH";
+    }
+    return "UNKNOWN";
+}
