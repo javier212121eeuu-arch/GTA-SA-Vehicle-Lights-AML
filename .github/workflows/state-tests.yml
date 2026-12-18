@@ -1,0 +1,17 @@
+name: State machine tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile state tests
+        run: g++ -std=c++17 -Wall -Wextra -Werror tests/light_mode_test.cpp -o light_mode_test
+      - name: Run state tests
+        run: ./light_mode_test
