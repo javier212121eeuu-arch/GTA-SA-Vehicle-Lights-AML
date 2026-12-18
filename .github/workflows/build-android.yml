@@ -6,9 +6,16 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-arm64:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      sha7: ${{ steps.package.outputs.sha7 }}
+      zip_name: ${{ steps.package.outputs.zip_name }}
     steps:
       - name: Checkout mod
         uses: actions/checkout@v5
@@ -38,10 +45,58 @@ jobs:
       - name: Build ARM64 shared library
         run: |
           "$ANDROID_NDK_HOME/ndk-build" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk NDK_APPLICATION_MK=Application.mk
-      - name: Upload plugin
+      - name: Package ZIP
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/.*MYMOD([^,]*,[^,]*,[[:space:]]*\\([^,]*\\),.*/\\1/p' src/main.cpp | head -n 1 | tr -d '[:space:]')"
+          if [ -z "$VERSION" ]; then
+            echo "No se pudo extraer la versión desde MYMOD en src/main.cpp" >&2
+            exit 1
+          fi
+          SHA7="$(git rev-parse --short=7 HEAD)"
+          ZIP_NAME="VehicleLightsAML-arm64-v${VERSION}-${SHA7}.zip"
+          test -s libs/arm64-v8a/libVehicleLightsAML64.so
+          mkdir -p package
+          cp libs/arm64-v8a/libVehicleLightsAML64.so package/
+          cat > package/LEEME.txt <<EOF
+          Vehicle Lights AML
+          Versión: ${VERSION}
+          SHA del commit: $(git rev-parse HEAD)
+          Instalación: copiar libVehicleLightsAML64.so a la carpeta del mod VehicleLights dentro de AML/mods.
+          EOF
+          (cd package && zip -q "../${ZIP_NAME}" libVehicleLightsAML64.so LEEME.txt)
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "sha7=${SHA7}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+      - name: Upload installation ZIP
         uses: actions/upload-artifact@v5
         with:
-          name: VehicleLightsAML-arm64
-          path: libs/arm64-v8a/libVehicleLightsAML64.so
+          name: ${{ steps.package.outputs.zip_name }}
+          path: ${{ steps.package.outputs.zip_name }}
           if-no-files-found: error
           retention-days: 30
+
+  prerelease:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build-arm64
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: write
+    steps:
+      - name: Download installation ZIP
+        uses: actions/download-artifact@v5
+        with:
+          name: ${{ needs.build-arm64.outputs.zip_name }}
+          path: release-assets
+      - name: Publish GitHub pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.build-arm64.outputs.version }}-${{ needs.build-arm64.outputs.sha7 }}
+          name: Vehicle Lights AML v${{ needs.build-arm64.outputs.version }} (${{ needs.build-arm64.outputs.sha7 }})
+          prerelease: true
+          make_latest: false
+          files: release-assets/${{ needs.build-arm64.outputs.zip_name }}
+          fail_on_unmatched_files: true
