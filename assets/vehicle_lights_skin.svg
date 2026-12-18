@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1248" height="832" viewBox="0 0 1248 832">
+  <defs>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity=".16"/><stop offset="1" stop-color="#ffffff" stop-opacity=".03"/></linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="13"/></filter>
+  </defs>
+  <rect width="1248" height="832" fill="none"/>
+  <g transform="translate(0 0)">
+    <circle cx="238" cy="416" r="177" fill="#00d83c" opacity=".28" filter="url(#shadow)"/>
+    <circle cx="238" cy="416" r="171" fill="#00c934" fill-opacity=".72" stroke="#62f58b" stroke-opacity=".35" stroke-width="5"/>
+    <circle cx="238" cy="416" r="157" fill="url(#glass)"/>
+    <g fill="none" stroke="#16a64b" stroke-width="17" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M111 355 L196 333 M111 394 L196 372 M111 433 L196 411 M111 472 L196 450 M111 511 L196 489"/>
+      <path d="M226 345 Q322 331 365 411 Q385 454 365 497 Q322 577 226 563 Z"/>
+    </g>
+  </g>
+  <g>
+    <circle cx="624" cy="416" r="177" fill="#ffffff" opacity=".22" filter="url(#shadow)"/>
+    <circle cx="624" cy="416" r="171" fill="#d9d9d9" fill-opacity=".56" stroke="#ffffff" stroke-opacity=".5" stroke-width="5"/>
+    <circle cx="624" cy="416" r="157" fill="url(#glass)"/>
+    <g fill="none" stroke="#bfc4c8" stroke-width="16" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M494 355 L579 333 M494 394 L579 372 M494 433 L579 411 M494 472 L579 450 M494 511 L579 489"/>
+      <path d="M609 345 Q705 331 748 411 Q768 454 748 497 Q705 577 609 563 Z"/>
+      <path d="M524 517 L727 315" stroke-width="19"/>
+    </g>
+  </g>
+  <g>
+    <circle cx="1010" cy="416" r="177" fill="#168dff" opacity=".28" filter="url(#shadow)"/>
+    <circle cx="1010" cy="416" r="171" fill="#168fff" fill-opacity=".78" stroke="#69bdff" stroke-opacity=".42" stroke-width="5"/>
+    <circle cx="1010" cy="416" r="157" fill="url(#glass)"/>
+    <g fill="none" stroke="#147bd5" stroke-width="17" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M883 355 L968 333 M883 394 L968 372 M883 433 L968 411 M883 472 L968 450 M883 511 L968 489"/>
+      <path d="M998 345 Q1094 331 1137 411 Q1157 454 1137 497 Q1094 577 998 563 Z"/>
+    </g>
+  </g>
+</svg>
