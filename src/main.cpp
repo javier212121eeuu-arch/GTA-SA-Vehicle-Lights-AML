@@ -18,8 +18,7 @@ namespace {
 
     constexpr float kButtonSize = 43.0f;
     constexpr float kGap = 7.0f;
-    constexpr float kRightMargin = 14.0f;
-    constexpr float kBottomMargin = 18.0f;
+    constexpr float kBottomMargin = 10.0f;
 
     CPlayerPed* GetPlayerInVehicle() {
         CPlayerPed* player = FindPlayerPed(-1);
@@ -116,12 +115,12 @@ namespace {
         const float scale = sh / 448.0f;
         const float size = kButtonSize * scale;
         const float gap = kGap * scale;
-        const float right = sw - kRightMargin * scale;
+        const float totalWidth = (size * 4.0f) + (gap * 3.0f);
+        const float x1 = (sw - totalWidth) * 0.5f;
+        const float x2 = x1 + size + gap;
+        const float x3 = x2 + size + gap;
+        const float x4 = x3 + size + gap;
         const float y = sh - (kBottomMargin * scale) - size;
-        const float x4 = right - size;
-        const float x3 = x4 - gap - size;
-        const float x2 = x3 - gap - size;
-        const float x1 = x2 - gap - size;
 
         DrawButton(x1, y, CRGBA(20, 220, 75, 235), g_mode == LightMode::Low);
         DrawButton(x2, y, CRGBA(205, 210, 215, 235), g_mode == LightMode::Off);
@@ -142,12 +141,12 @@ namespace {
         const float scale = sh / 448.0f;
         const float size = kButtonSize * scale;
         const float gap = kGap * scale;
-        const float right = sw - kRightMargin * scale;
+        const float totalWidth = (size * 4.0f) + (gap * 3.0f);
+        const float x1 = (sw - totalWidth) * 0.5f;
+        const float x2 = x1 + size + gap;
+        const float x3 = x2 + size + gap;
+        const float x4 = x3 + size + gap;
         const float top = sh - (kBottomMargin * scale) - size;
-        const float x4 = right - size;
-        const float x3 = x4 - gap - size;
-        const float x2 = x3 - gap - size;
-        const float x1 = x2 - gap - size;
 
         const float tx = static_cast<float>(x);
         const float ty = static_cast<float>(y);
