@@ -20,13 +20,16 @@
 #include <sys/types.h>
 #include <unistd.h>
 #include <chrono>
+#include <string>
+#include <vector>
+#include <sstream>
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 
 #include "LightMode.h"
 
-MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.5, Jhonny)
+MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.6-dev, Jhonny)
 
 namespace {
     // El log se escribe en varias carpetas a la vez; la que exista, queda.
@@ -68,19 +71,13 @@ namespace {
     std::chrono::steady_clock::time_point g_flashUntil;
     bool g_flashActive = false;
     char g_configPath[640] = {};
-    RwTexture* g_buttonTextures[3] = {nullptr,nullptr,nullptr};
-    CSprite2d g_buttonSprites[3];
-    bool g_buttonTextureAttempted[3] = {false,false,false};
-    const char* g_buttonFiles[3] = {"boton_bajas.png","boton_apagado.png","boton_altas.png"};
-    const char* g_buttonLabels[3] = {"LOW","OFF","HIGH"};
 
     constexpr float kButtonSize = 43.0f;
     constexpr float kGap = 7.0f;
     constexpr float kBottomMargin = 10.0f;
 
-    // ---- Ajustes del haz proyectado en el piso (puedes cambiar estos números) ----
-    constexpr float kBeamFlip = 1.0f;        // pon -1.0f si el haz sale hacia atrás
-    constexpr float kBeamStart = 1.7f;       // dónde empieza el haz, delante del centro del carro
+    // ---- Ajustes del haz proyectado en el piso ----
+    constexpr float kBeamFlip = 1.0f;
     constexpr float kHighHalfLength = 9.0f;  // HIGH: largo (mitad)
     constexpr float kHighHalfWidth = 2.2f;   // HIGH: ancho (mitad)
     constexpr float kFogHalfLength = 5.0f;   // FOG: más corto
@@ -107,121 +104,137 @@ namespace {
     }
 
 
-    enum class BeamTextureMode { Low = 0, High = 1, Fog = 2 };
-    struct BeamTextureState {
-        const char* fileName;
-        const char* label;
-        RwTexture* texture;
-        bool attempted;
+
+    enum class BeamTextureMode { Low=0, Wide=1, High=2, Fog=3 };
+    struct BeamTextureState { const char* fileName; const char* label; RwTexture* texture; bool attempted; };
+    BeamTextureState g_beamTextures[8] = {
+        {"haz_carro_baja.png","CARRO_BAJA",nullptr,false},{"haz_carro_amplia.png","CARRO_AMPLIA",nullptr,false},
+        {"haz_carro_alta.png","CARRO_ALTA",nullptr,false},{"haz_carro_niebla.png","CARRO_NIEBLA",nullptr,false},
+        {"haz_moto_baja.png","MOTO_BAJA",nullptr,false},{"haz_moto_amplia.png","MOTO_AMPLIA",nullptr,false},
+        {"haz_moto_alta.png","MOTO_ALTA",nullptr,false},{"haz_moto_niebla.png","MOTO_NIEBLA",nullptr,false}
     };
-    BeamTextureState g_beamTextures[3] = {
-        {"haz_baja.png", "LOW", nullptr, false},
-        {"haz_alta.png", "HIGH", nullptr, false},
-        {"haz_niebla.png", "FOG", nullptr, false}
-    };
-    char g_textureDirectory[512] = {};
-    bool g_textureDirectoryReady = false;
+    constexpr int kButtonTextureCount=6;
+    RwTexture* g_buttonTextures[kButtonTextureCount]={};
+    CSprite2d g_buttonSprites[kButtonTextureCount];
+    bool g_buttonTextureAttempted[kButtonTextureCount]={};
+    const char* g_buttonFiles[kButtonTextureCount]={"boton_bajas.png","boton_apagado.png","boton_altas.png","boton_niebla.png","boton_saludo.png","boton_amplia.png"};
+    const char* g_buttonLabels[kButtonTextureCount]={"BAJAS","APAGADO","ALTAS","NIEBLA","SALUDO","AMPLIA"};
+    const char* g_effectFiles[3]={"corona_faro.png","destello_saludo.png","reflejo_suelo.png"};
+    char g_textureBase[512]={};
+    std::vector<std::string> g_textureDirectories;
+    bool g_textureDirectoryReady=false;
+    float g_beamStartMeters=1.0f;
+    float g_beamLengthMultiplier=1.0f;
 
     bool EnsureDirectory(const char* path) {
-        if (!path || !*path) return false;
-        struct stat info {};
-        if (stat(path, &info) == 0) return S_ISDIR(info.st_mode);
-        if (mkdir(path, 0775) == 0) return true;
-        return errno == EEXIST && stat(path, &info) == 0 && S_ISDIR(info.st_mode);
+        if(!path||!*path) return false;
+        struct stat info{};
+        if(stat(path,&info)==0) return S_ISDIR(info.st_mode);
+        if(mkdir(path,0775)==0) return true;
+        return errno==EEXIST&&stat(path,&info)==0&&S_ISDIR(info.st_mode);
+    }
+
+    std::string TrimPathValue(const std::string& value) {
+        const std::size_t first=value.find_first_not_of(" \\t\\r\\n");
+        if(first==std::string::npos) return "";
+        const std::size_t last=value.find_last_not_of(" \\t\\r\\n");
+        return value.substr(first,last-first+1);
+    }
+
+    void LoadTextureSearchPaths() {
+        const char* config=(aml!=nullptr)?aml->GetConfigPath():nullptr;
+        if(!config||!*config) { Log("texturas: ERROR GetConfigPath no disponible"); return; }
+        std::string configDir(config);
+        while(configDir.size()>1&&configDir.back()=='/') configDir.pop_back();
+        const std::size_t slash=configDir.find_last_of('/');
+        if(slash==std::string::npos) { Log("texturas: ERROR derivando carpeta base desde %s",config); return; }
+        const std::string base=slash==0?"/":configDir.substr(0,slash);
+        std::snprintf(g_textureBase,sizeof(g_textureBase),"%s",base.c_str());
+        const std::string vehicleConfig=configDir+"/VehicleLights";
+        if(!EnsureDirectory(vehicleConfig.c_str())) { Log("texturas: ERROR carpeta config=%s errno=%d",vehicleConfig.c_str(),errno); return; }
+        std::snprintf(g_configPath,sizeof(g_configPath),"%s/config.ini",vehicleConfig.c_str());
+        std::string configured;
+        FILE* ini=std::fopen(g_configPath,"rb");
+        if(ini) {
+            char line[2048]; bool inRoutes=false;
+            while(std::fgets(line,sizeof(line),ini)) {
+                std::string raw=TrimPathValue(line);
+                if(raw.empty()||raw[0]=='#'||raw[0]==';') continue;
+                if(raw.front()=='['&&raw.back()==']') { inRoutes=(raw=="[RUTAS]"); continue; }
+                if(inRoutes) {
+                    const std::size_t eq=raw.find('=');
+                    if(eq!=std::string::npos&&TrimPathValue(raw.substr(0,eq))=="carpetas_textura") { configured=TrimPathValue(raw.substr(eq+1)); break; }
+                }
+            }
+            std::fclose(ini);
+        }
+        if(configured.empty()) configured="iconos_botones,efectos_luces_suelo,configs/VehicleLights/textures,textures";
+        std::stringstream paths(configured); std::string item;
+        while(std::getline(paths,item,',')) {
+            item=TrimPathValue(item); if(item.empty()) continue;
+            g_textureDirectories.push_back(item[0]=='/'?item:base+"/"+item);
+        }
+        Log("texturas: carpeta_base=%s GetConfigPath=%s",g_textureBase,config);
+        for(std::size_t i=0;i<g_textureDirectories.size();++i) {
+            struct stat st{}; const bool exists=stat(g_textureDirectories[i].c_str(),&st)==0&&S_ISDIR(st.st_mode);
+            Log("texturas: carpeta_busqueda[%zu]=%s existe=%s",i+1,g_textureDirectories[i].c_str(),exists?"si":"no");
+        }
+    }
+
+    bool FindTextureFile(const char* name,std::string& path,long long& bytes) {
+        for(const std::string& dir:g_textureDirectories) {
+            const std::string candidate=dir+"/"+name; struct stat st{};
+            if(stat(candidate.c_str(),&st)==0&&S_ISREG(st.st_mode)) { path=candidate; bytes=static_cast<long long>(st.st_size); return true; }
+        }
+        return false;
+    }
+
+    RwTexture* DecodeTextureFile(const char* name,const char* label,bool beamFallback) {
+        std::string path; long long bytes=0;
+        if(!FindTextureFile(name,path,bytes)) {
+            Log("PNG %s: carpeta=no encontrado tamano=0 decode=no_encontrado respaldo=%s",name,beamFallback?"gpShadowHeadLightsTex":"color_solido");
+            return beamFallback?GetHeadlightTexture():nullptr;
+        }
+        int w=0,h=0,c=0; stbi_uc* pixels=stbi_load(path.c_str(),&w,&h,&c,4);
+        if(!pixels) {
+            Log("PNG %s: carpeta=%s tamano=%lld decode=fallo motivo=%s respaldo=%s",name,path.c_str(),bytes,stbi_failure_reason()?stbi_failure_reason():"desconocido",beamFallback?"gpShadowHeadLightsTex":"color_solido");
+            return beamFallback?GetHeadlightTexture():nullptr;
+        }
+        RwImage* image=RwImageCreate(w,h,32);
+        if(!image||!RwImageAllocatePixels(image)||!image->cpPixels||image->stride<w*4) {
+            if(image) RwImageDestroy(image); stbi_image_free(pixels);
+            Log("PNG %s: carpeta=%s tamano=%lld decode=ok RwImage=fallo respaldo=%s",name,path.c_str(),bytes,beamFallback?"gpShadowHeadLightsTex":"color_solido");
+            return beamFallback?GetHeadlightTexture():nullptr;
+        }
+        for(int y=0;y<h;++y) std::memcpy(image->cpPixels+y*image->stride,pixels+y*w*4,w*4);
+        stbi_image_free(pixels);
+        RwTexture* texture=TextureUtils::CreateFromImage(image,name,rwFILTERLINEAR); RwImageDestroy(image);
+        if(!texture||!texture->raster) {
+            if(texture) RwTextureDestroy(texture);
+            Log("PNG %s: carpeta=%s tamano=%lld decode=ok textura=fallo respaldo=%s",name,path.c_str(),bytes,beamFallback?"gpShadowHeadLightsTex":"color_solido");
+            return beamFallback?GetHeadlightTexture():nullptr;
+        }
+        Log("PNG %s: carpeta=%s tamano=%lld decode=ok dimensiones=%dx%d canales=%d salida=RGBA textura=personalizada etiqueta=%s",name,path.c_str(),bytes,w,h,c,label?label:"-");
+        return texture;
     }
 
     void PrepareTextureDirectory() {
-        if (g_textureDirectoryReady) return;
-        g_textureDirectoryReady = true;
-        const char* config = (aml != nullptr) ? aml->GetConfigPath() : nullptr;
-        if (!config || !*config) {
-            Log("texturas: ERROR GetConfigPath() no disponible; se usara textura original");
-            return;
-        }
-        char root[512];
-        std::snprintf(root, sizeof(root), "%s%sVehicleLights",
-            config, (config[std::strlen(config) - 1] == '/') ? "" : "/");
-        if (!EnsureDirectory(root)) {
-            Log("texturas: ERROR creando/verificando carpeta %s (errno=%d)", root, errno);
-            return;
-        }
-        std::snprintf(g_textureDirectory, sizeof(g_textureDirectory), "%s/textures", root);
-        struct stat st {};
-        const bool existed = (stat(g_textureDirectory, &st) == 0 && S_ISDIR(st.st_mode));
-        if (!EnsureDirectory(g_textureDirectory)) {
-            Log("texturas: ERROR creando/verificando carpeta %s (errno=%d)", g_textureDirectory, errno);
-            g_textureDirectory[0] = '\0';
-            return;
-        }
-        Log("texturas: carpeta final=%s estado=%s", g_textureDirectory, existed ? "ya_existia" : "creada");
-        std::snprintf(g_configPath,sizeof(g_configPath),"%s/config.ini",root);
-        char readme[600];
-        std::snprintf(readme, sizeof(readme), "%s/LEEME.txt", root);
-        FILE* f = std::fopen(readme, "w");
-        if (f) {
-            std::fprintf(f,
-                "Vehicle Lights v0.1.5 - texturas PNG RGBA, 256x256 o 512x512.\n"
-                "Coloca un solo haz centrado en cada archivo:\n"
-                "haz_baja.png = LOW\n"
-                "haz_alta.png = HIGH\n"
-                "haz_niebla.png = FOG\n"
-                "OFF no utiliza textura.\n");
-            std::fclose(f);
-            Log("texturas: LEEME escrito en %s", readme);
-        } else {
-            Log("texturas: no se pudo escribir LEEME en %s (errno=%d)", readme, errno);
+        if(g_textureDirectoryReady) return;
+        g_textureDirectoryReady=true;
+        LoadTextureSearchPaths();
+        for(int i=0;i<8;++i) { g_beamTextures[i].attempted=true; g_beamTextures[i].texture=DecodeTextureFile(g_beamTextures[i].fileName,g_beamTextures[i].label,true); }
+        for(int i=0;i<kButtonTextureCount;++i) { g_buttonTextureAttempted[i]=true; g_buttonTextures[i]=DecodeTextureFile(g_buttonFiles[i],g_buttonLabels[i],false); }
+        for(const char* name:g_effectFiles) {
+            std::string path; long long bytes=0;
+            if(FindTextureFile(name,path,bytes)) Log("PNG efecto %s: carpeta=%s tamano=%lld decode=no_solicitado solo_verificacion=si",name,path.c_str(),bytes);
+            else Log("PNG efecto %s: carpeta=no encontrado tamano=0 decode=no_solicitado solo_verificacion=si",name);
         }
     }
 
-    RwTexture* GetModeBeamTexture(BeamTextureMode mode) {
-        BeamTextureState& state = g_beamTextures[static_cast<int>(mode)];
-        if (state.attempted) return state.texture ? state.texture : GetHeadlightTexture();
-        state.attempted = true;
-        PrepareTextureDirectory();
-        if (!g_textureDirectory[0]) {
-            Log("PNG %s: ruta no disponible; usando textura original", state.fileName);
-            return GetHeadlightTexture();
-        }
-        char path[640];
-        std::snprintf(path, sizeof(path), "%s/%s", g_textureDirectory, state.fileName);
-        int width = 0, height = 0, sourceChannels = 0;
-        stbi_uc* pixels = stbi_load(path, &width, &height, &sourceChannels, 4);
-        if (!pixels) {
-            Log("PNG %s: encontrado=no/decode=fallo motivo=%s; usando textura original",
-                state.fileName, stbi_failure_reason() ? stbi_failure_reason() : "desconocido");
-            return GetHeadlightTexture();
-        }
-        const bool validDimensions = (width == 256 || width == 512) && (height == 256 || height == 512);
-        if (!validDimensions) {
-            Log("PNG %s: encontrado=si dimensiones=%dx%d canales_origen=%d; invalido (se exige 256x256 o 512x512); usando textura original",
-                state.fileName, width, height, sourceChannels);
-            stbi_image_free(pixels);
-            return GetHeadlightTexture();
-        }
-        RwImage* image = RwImageCreate(width, height, 32);
-        if (!image || !RwImageAllocatePixels(image) || !image->cpPixels || image->stride < width * 4) {
-            Log("PNG %s: dimensiones=%dx%d; RwImageCreate/AllocatePixels fallo; usando textura original",
-                state.fileName, width, height);
-            if (image) RwImageDestroy(image);
-            stbi_image_free(pixels);
-            return GetHeadlightTexture();
-        }
-        // stb_image entrega RGBA; ese mismo orden se escribe en RwImage.
-        for (int y = 0; y < height; ++y)
-            std::memcpy(image->cpPixels + y * image->stride, pixels + y * width * 4, width * 4);
-        stbi_image_free(pixels);
-        state.texture = TextureUtils::CreateFromImage(image, state.fileName, rwFILTERLINEAR);
-        RwImageDestroy(image);
-        if (!state.texture || !state.texture->raster) {
-            Log("PNG %s: encontrado=si dimensiones=%dx%d; creacion RwRaster/RwTexture=fallo; raster_format=no_disponible; orden_canales_escrito=RGBA; usando textura original",
-                state.fileName, width, height);
-            if (state.texture) { RwTextureDestroy(state.texture); state.texture = nullptr; }
-            return GetHeadlightTexture();
-        }
-        const int rasterFormat = RwRasterGetFormat(state.texture->raster);
-        Log("PNG %s: encontrado=si dimensiones=%dx%d canales_origen=%d; textura=personalizada; raster_format=0x%X; orden_canales_escrito=RGBA",
-            state.fileName, width, height, sourceChannels, rasterFormat);
-        return state.texture;
+    RwTexture* GetModeBeamTexture(BeamTextureMode mode,bool motorcycle) {
+        const int index=(motorcycle?4:0)+static_cast<int>(mode);
+        if(index<0||index>=8) return GetHeadlightTexture();
+        return g_beamTextures[index].texture?g_beamTextures[index].texture:GetHeadlightTexture();
     }
 
     // Haz con textura proyectado sobre la pista, uno por faro.
@@ -232,12 +245,13 @@ namespace {
 
         const bool high = (drawMode == LightMode::High);
         const bool fogMode = (drawMode == LightMode::Fog);
+        PrepareTextureDirectory();
         const BeamTextureMode textureMode = high ? BeamTextureMode::High :
             (fogMode ? BeamTextureMode::Fog : BeamTextureMode::Low);
-        RwTexture* tex = GetModeBeamTexture(textureMode);
+        RwTexture* tex = GetModeBeamTexture(textureMode, vehicle->IsBike());
         if (!tex) return;
 
-        const float halfLen = high ? kHighHalfLength : (fogMode ? kFogHalfLength : 5.5f);
+        const float halfLen = (high ? kHighHalfLength : (fogMode ? kFogHalfLength : 5.5f)) * g_beamLengthMultiplier;
         const float halfWid = high ? kHighHalfWidth : (fogMode ? kFogHalfWidth : 1.5f);
         const unsigned char r = high ? kHighR : (fogMode ? kFogR : 110);
         const unsigned char g = high ? kHighG : (fogMode ? kFogG : 115);
@@ -261,8 +275,8 @@ namespace {
         const int lastSide = singleLamp ? 0 : 1;
         for (int side = firstSide; side <= lastSide; side += 2) {
             CVector center;
-            center.x = position.x + rx * (lateral * side) + fx * (kBeamStart + halfLen);
-            center.y = position.y + ry * (lateral * side) + fy * (kBeamStart + halfLen);
+            center.x = position.x + rx * (lateral * side) + fx * (g_beamStartMeters + halfLen);
+            center.y = position.y + ry * (lateral * side) + fy * (g_beamStartMeters + halfLen);
             center.z = position.z;
 
             const int id = 0x4C4900 + (side > 0 ? 2 : 1);
@@ -324,12 +338,34 @@ namespace {
 
     bool IsSupportedVehicle(CVehicle* v);
 
+    const char* VehicleTypeLabel(CVehicle* vehicle) {
+        if (!vehicle) return "ninguno";
+        return vehicle->IsBike() ? "moto" :
+            ((vehicle->IsAutomobile() || vehicle->IsMonsterTruck() || vehicle->IsQuad()) ? "carro" : "no_soportado");
+    }
+
+    const char* ButtonLabel(int index) {
+        static const char* labels[kButtonCount] = {"BAJAS", "OFF", "ALTAS", "NIEBLA", "SALUDO"};
+        return (index >= 0 && index < kButtonCount) ? labels[index] : "ninguno";
+    }
+
     void SetMode(LightMode mode) {
         CPlayerPed* player = GetPlayerInVehicle();
-        if (!player || !IsSupportedVehicle(player->m_pVehicle)) return;
+        if (!player) {
+            Log("diagnostico toque: SetMode rechazado; motivo=jugador_sin_vehiculo; solicitado=%s modo_actual=%s",
+                LightModeLabel(mode), LightModeLabel(g_mode));
+            return;
+        }
+        if (!IsSupportedVehicle(player->m_pVehicle)) {
+            Log("diagnostico toque: SetMode rechazado; motivo=vehiculo_no_soportado tipo=%s solicitado=%s modo_actual=%s",
+                VehicleTypeLabel(player->m_pVehicle), LightModeLabel(mode), LightModeLabel(g_mode));
+            return;
+        }
+        const LightMode previous = g_mode;
         g_mode = mode;
         g_lastVehicle = player->m_pVehicle;
-        Log("SetMode -> %s", LightModeLabel(mode));
+        Log("diagnostico modo: %s -> %s; vehiculo=%s", LightModeLabel(previous),
+            LightModeLabel(g_mode), VehicleTypeLabel(g_lastVehicle));
         ApplyMode(g_lastVehicle);
     }
 
@@ -339,40 +375,8 @@ namespace {
 
 
     RwTexture* LoadButtonTexture(int index) {
-        if(index<0||index>=3) return nullptr;
-        if(g_buttonTextureAttempted[index]) return g_buttonTextures[index];
-        g_buttonTextureAttempted[index]=true;
-        PrepareTextureDirectory();
-        char path[640];
-        if(!g_textureDirectory[0]) {
-            Log("boton %s: ruta no disponible; respaldo_solido=si",g_buttonLabels[index]); return nullptr;
-        }
-        std::snprintf(path,sizeof(path),"%s/%s",g_textureDirectory,g_buttonFiles[index]);
-        int w=0,h=0,c=0;
-        stbi_uc* pixels=stbi_load(path,&w,&h,&c,4);
-        if(!pixels) {
-            Log("boton %s: archivo=%s decode=fallo motivo=%s respaldo_solido=si",g_buttonLabels[index],g_buttonFiles[index],stbi_failure_reason()?stbi_failure_reason():"desconocido");
-            return nullptr;
-        }
-        if(!((w==256||w==512)&&(h==256||h==512))) {
-            Log("boton %s: archivo=%s dimensiones=%dx%d invalidas respaldo_solido=si",g_buttonLabels[index],g_buttonFiles[index],w,h);
-            stbi_image_free(pixels); return nullptr;
-        }
-        RwImage* image=RwImageCreate(w,h,32);
-        if(!image||!RwImageAllocatePixels(image)||!image->cpPixels||image->stride<w*4) {
-            Log("boton %s: RwImage fallo respaldo_solido=si",g_buttonLabels[index]);
-            if(image) RwImageDestroy(image); stbi_image_free(pixels); return nullptr;
-        }
-        for(int y=0;y<h;++y) std::memcpy(image->cpPixels+y*image->stride,pixels+y*w*4,w*4);
-        stbi_image_free(pixels);
-        g_buttonTextures[index]=TextureUtils::CreateFromImage(image,g_buttonFiles[index],rwFILTERLINEAR);
-        RwImageDestroy(image);
-        if(!g_buttonTextures[index]||!g_buttonTextures[index]->raster) {
-            Log("boton %s: textura=fallo respaldo_solido=si",g_buttonLabels[index]);
-            if(g_buttonTextures[index]) RwTextureDestroy(g_buttonTextures[index]);
-            g_buttonTextures[index]=nullptr; return nullptr;
-        }
-        Log("boton %s: archivo=%s encontrado=si dimensiones=%dx%d textura=personalizada",g_buttonLabels[index],g_buttonFiles[index],w,h);
+        if(index<0||index>=kButtonTextureCount) return nullptr;
+        if(!g_buttonTextureAttempted[index]) PrepareTextureDirectory();
         return g_buttonTextures[index];
     }
 
@@ -383,28 +387,289 @@ namespace {
         for(int i=0;i<kButtonCount;++i) g_buttons[i]={start+i*(size+gap),y,size};
     }
 
-    void LoadLayout(float sw,float sh) {
-        if(g_layoutLoaded) return;
-        g_layoutLoaded=true; SetDefaultLayout(sw,sh);
-        FILE* f=g_configPath[0]?std::fopen(g_configPath,"r"):nullptr;
-        if(!f) { Log("configuracion: no encontrada; valores por defecto"); return; }
-        const float scale=sh/448.0f; int loaded=0;
-        for(int i=0;i<kButtonCount;++i) {
-            float x,y,z;
-            if(std::fscanf(f,"%f %f %f",&x,&y,&z)==3&&z>=24.0f&&z<=100.0f) {
-                g_buttons[i]={x*scale,y*scale,z*scale}; ++loaded;
+    std::string TrimConfigLine(const std::string& value) {
+        const std::size_t first = value.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return "";
+        const std::size_t last = value.find_last_not_of(" \t\r\n");
+        return value.substr(first, last - first + 1);
+    }
+
+    bool ParseLegacyLayoutLine(const std::string& line, float& x, float& y, float& size) {
+        return std::sscanf(line.c_str(), "%f %f %f", &x, &y, &size) == 3;
+    }
+
+    bool CopyConfigBackup() {
+        if (!g_configPath[0]) return false;
+        char backup[700];
+        std::snprintf(backup, sizeof(backup), "%s.bak", g_configPath);
+        struct stat st {};
+        if (stat(backup, &st) == 0) return true;
+        FILE* source = std::fopen(g_configPath, "rb");
+        if (!source) return false;
+        FILE* destination = std::fopen(backup, "wb");
+        if (!destination) { std::fclose(source); return false; }
+        char buffer[4096];
+        std::size_t count = 0;
+        bool ok = true;
+        while ((count = std::fread(buffer, 1, sizeof(buffer), source)) > 0) {
+            if (std::fwrite(buffer, 1, count, destination) != count) { ok = false; break; }
+        }
+        if (std::ferror(source)) ok = false;
+        if (std::fflush(destination) != 0) ok = false;
+        if (std::fclose(source) != 0) ok = false;
+        if (std::fclose(destination) != 0) ok = false;
+        if (!ok) std::remove(backup);
+        return ok;
+    }
+
+    bool WriteConfigAtomically(const std::vector<std::string>& lines) {
+        if (!g_configPath[0]) return false;
+        char temporary[700];
+        std::snprintf(temporary, sizeof(temporary), "%s.tmp", g_configPath);
+        FILE* output = std::fopen(temporary, "wb");
+        if (!output) return false;
+        bool ok = true;
+        for (const std::string& line : lines) {
+            if (std::fwrite(line.data(), 1, line.size(), output) != line.size() ||
+                std::fwrite("\n", 1, 1, output) != 1) { ok = false; break; }
+        }
+        if (std::fflush(output) != 0) ok = false;
+        if (fsync(fileno(output)) != 0) ok = false;
+        if (std::fclose(output) != 0) ok = false;
+        if (ok && std::rename(temporary, g_configPath) == 0) return true;
+        std::remove(temporary);
+        return false;
+    }
+
+    const char* kButtonSections[kButtonCount] = {
+        "BOTON_BAJAS", "BOTON_APAGADO", "BOTON_ALTAS", "BOTON_NIEBLA", "BOTON_SALUDO"
+    };
+
+    void SetConfigValue(std::vector<std::string>& lines, const char* section, const char* key, const char* value) {
+        const std::string sectionHeader = std::string("[") + section + "]";
+        bool inSection = false;
+        std::size_t insertAt = lines.size();
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            const std::string trimmed = TrimConfigLine(lines[i]);
+            if (trimmed.size() >= 2 && trimmed.front() == '[' && trimmed.back() == ']') {
+                if (inSection) { insertAt = i; break; }
+                inSection = (trimmed == sectionHeader);
+            } else if (inSection) {
+                const std::size_t equals = trimmed.find('=');
+                if (equals != std::string::npos && TrimConfigLine(trimmed.substr(0, equals)) == key) {
+                    lines[i] = std::string(key) + "=" + value;
+                    return;
+                }
             }
         }
-        std::fclose(f); Log("configuracion: cargada=%d/%d archivo=%s",loaded,kButtonCount,g_configPath);
+        if (!inSection) {
+            if (!lines.empty() && !TrimConfigLine(lines.back()).empty()) lines.push_back("");
+            lines.push_back(sectionHeader);
+            insertAt = lines.size();
+        }
+        lines.insert(lines.begin() + insertAt, std::string(key) + "=" + value);
+    }
+
+    void SetConfigValueIfMissing(std::vector<std::string>& lines,const char* section,const char* key,const char* value) {
+        const std::string header=std::string("[")+section+"]"; bool inSection=false;
+        for(const std::string& raw:lines) {
+            const std::string line=TrimConfigLine(raw);
+            if(line.size()>=2&&line.front()=='['&&line.back()==']') { inSection=(line==header); continue; }
+            if(inSection) { const std::size_t eq=line.find('='); if(eq!=std::string::npos&&TrimConfigLine(line.substr(0,eq))==key) return; }
+        }
+        SetConfigValue(lines,section,key,value);
+    }
+
+    void EnsureConfigDefaults(std::vector<std::string>& lines) {
+        SetConfigValueIfMissing(lines,"GENERAL","version","1");
+        SetConfigValueIfMissing(lines,"TEXTURAS","directory","textures");
+        SetConfigValueIfMissing(lines,"CONTROLES","edit_mode","0");
+        SetConfigValueIfMissing(lines,"SALUDO","duration_ms","200");
+        SetConfigValueIfMissing(lines,"RUTAS","carpetas_textura","iconos_botones,efectos_luces_suelo,configs/VehicleLights/textures,textures");
+        SetConfigValueIfMissing(lines,"HAZ","haz_distancia_inicio","1.0");
+        SetConfigValueIfMissing(lines,"HAZ","haz_largo","1.0");
+        for(int i=0;i<kButtonCount;++i) {
+            char value[64]; std::snprintf(value,sizeof(value),"%.2f",kButtonSize);
+            SetConfigValueIfMissing(lines,kButtonSections[i],"size",value);
+            SetConfigValueIfMissing(lines,kButtonSections[i],"x","0");
+            SetConfigValueIfMissing(lines,kButtonSections[i],"y","0");
+        }
+    }
+
+    bool ConfigHasRequiredDefaults(const std::vector<std::string>& before,const std::vector<std::string>& after) {
+        return before==after;
+    }
+
+    void LoadBeamConfig(const std::vector<std::string>& lines) {
+        g_beamStartMeters=1.0f; g_beamLengthMultiplier=1.0f;
+        std::string section;
+        for(const std::string& raw:lines) {
+            const std::string line=TrimConfigLine(raw);
+            if(line.size()>=2&&line.front()=='['&&line.back()==']') { section=line.substr(1,line.size()-2); continue; }
+            if(section!="HAZ") continue;
+            const std::size_t eq=line.find('='); if(eq==std::string::npos) continue;
+            const std::string key=TrimConfigLine(line.substr(0,eq));
+            const std::string value=TrimConfigLine(line.substr(eq+1));
+            char* end=nullptr; const float parsed=std::strtof(value.c_str(),&end);
+            if(!end||end==value.c_str()||*end!='\0'||!std::isfinite(parsed)||parsed<0.0f) continue;
+            if(key=="haz_distancia_inicio") g_beamStartMeters=parsed;
+            else if(key=="haz_largo") g_beamLengthMultiplier=parsed;
+        }
+        Log("HAZ: haz_distancia_inicio=%.3f metros haz_largo=%.3f",g_beamStartMeters,g_beamLengthMultiplier);
+    }
+
+    bool ReadConfigLines(std::vector<std::string>& lines) {
+        FILE* input = g_configPath[0] ? std::fopen(g_configPath, "rb") : nullptr;
+        if (!input) return false;
+        char buffer[2048];
+        while (std::fgets(buffer, sizeof(buffer), input)) {
+            std::string line(buffer);
+            while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+            lines.push_back(line);
+        }
+        const bool ok = !std::ferror(input);
+        std::fclose(input);
+        return ok;
+    }
+
+    bool LoadOrMigrateConfig(float sw, float sh) {
+        std::vector<std::string> lines;
+        if (!ReadConfigLines(lines)) return false;
+        bool hasIniSection = false;
+        for (const std::string& line : lines) {
+            const std::string trimmed = TrimConfigLine(line);
+            if (trimmed.size() >= 2 && trimmed.front() == '[' && trimmed.back() == ']') {
+                hasIniSection = true;
+                break;
+            }
+        }
+
+        bool migratedLegacy = false;
+        if (!hasIniSection && !lines.empty()) {
+            std::vector<ButtonLayout> legacy;
+            for (const std::string& line : lines) {
+                if (TrimConfigLine(line).empty()) continue;
+                float x = 0.0f, y = 0.0f, size = 0.0f;
+                if (!ParseLegacyLayoutLine(line, x, y, size) || size < 24.0f || size > 100.0f) {
+                    legacy.clear();
+                    break;
+                }
+                legacy.push_back({x, y, size});
+            }
+            if (!legacy.empty()) {
+                if (!CopyConfigBackup()) {
+                    Log("configuracion: migracion cancelada; no se pudo crear config.ini.bak");
+                    return false;
+                }
+                lines.clear();
+                for (int i = 0; i < kButtonCount; ++i) {
+                    const ButtonLayout b = (i < static_cast<int>(legacy.size())) ? legacy[i] : g_buttons[i];
+                    char value[64];
+                    std::snprintf(value, sizeof(value), "%.2f", b.x);
+                    SetConfigValue(lines, kButtonSections[i], "x", value);
+                    std::snprintf(value, sizeof(value), "%.2f", b.y);
+                    SetConfigValue(lines, kButtonSections[i], "y", value);
+                    std::snprintf(value, sizeof(value), "%.2f", b.size);
+                    SetConfigValue(lines, kButtonSections[i], "size", value);
+                }
+                migratedLegacy = true;
+            }
+        }
+
+        if (!hasIniSection && !migratedLegacy) lines.clear();
+        const std::vector<std::string> beforeDefaults=lines;
+        EnsureConfigDefaults(lines);
+        const bool defaultsAdded=(beforeDefaults!=lines);
+        if (migratedLegacy || !hasIniSection || defaultsAdded) {
+            if (!CopyConfigBackup()) {
+                Log("configuracion: no se pudo crear config.ini.bak; cambios de defaults cancelados");
+                return false;
+            }
+            if (!WriteConfigAtomically(lines)) {
+                Log("configuracion: error escribiendo migracion atomica errno=%d", errno);
+                return false;
+            }
+            Log("configuracion: defaults/migracion guardados atomicamente; respaldo=config.ini.bak");
+        }
+
+        LoadBeamConfig(lines);
+        const float scale = sh / 448.0f;
+        for (int i = 0; i < kButtonCount; ++i) {
+            bool gotX = false, gotY = false, gotSize = false;
+            float x = 0.0f, y = 0.0f, size = 0.0f;
+            std::string currentSection;
+            for (const std::string& raw : lines) {
+                const std::string line = TrimConfigLine(raw);
+                if (line.size() >= 2 && line.front() == '[' && line.back() == ']') {
+                    currentSection = line.substr(1, line.size() - 2);
+                    continue;
+                }
+                if (currentSection != kButtonSections[i]) continue;
+                const std::size_t equals = line.find('=');
+                if (equals == std::string::npos) continue;
+                const std::string key = TrimConfigLine(line.substr(0, equals));
+                const std::string value = TrimConfigLine(line.substr(equals + 1));
+                char* end = nullptr;
+                const float parsed = std::strtof(value.c_str(), &end);
+                if (!end || end == value.c_str() || *end != '\0') continue;
+                if (key == "x") { x = parsed; gotX = true; }
+                else if (key == "y") { y = parsed; gotY = true; }
+                else if (key == "size") { size = parsed; gotSize = true; }
+            }
+            if (gotX && gotY && gotSize && size >= 24.0f && size <= 100.0f && (x != 0.0f || y != 0.0f))
+                g_buttons[i] = {x * scale, y * scale, size * scale};
+        }
+        return true;
+    }
+
+    void LoadLayout(float sw,float sh) {
+        if(g_layoutLoaded) return;
+        g_layoutLoaded=true;
+        SetDefaultLayout(sw,sh);
+        if (!g_configPath[0]) { Log("configuracion: ruta no disponible; valores por defecto"); return; }
+        struct stat st {};
+        if (stat(g_configPath, &st) != 0) {
+            std::vector<std::string> fresh;
+            EnsureConfigDefaults(fresh);
+            if (!WriteConfigAtomically(fresh))
+                Log("configuracion: no se pudo crear config.ini errno=%d", errno);
+            else
+                Log("configuracion: config.ini nuevo creado con secciones predeterminadas");
+            return;
+        }
+        if (!LoadOrMigrateConfig(sw,sh))
+            Log("configuracion: lectura/migracion fallida; se conservan valores por defecto y archivo original");
+        else
+            Log("configuracion: INI cargado; claves ajenas conservadas");
     }
 
     void SaveLayout(float sh) {
         if(!g_configPath[0]) { Log("configuracion: ruta no disponible; no guardada"); return; }
-        FILE* f=std::fopen(g_configPath,"w");
-        if(!f) { Log("configuracion: error guardando errno=%d",errno); return; }
+        std::vector<std::string> lines;
+        if (!ReadConfigLines(lines)) {
+            Log("configuracion: no se pudo leer antes de guardar; no se sobrescribe");
+            return;
+        }
+        if (!CopyConfigBackup()) {
+            Log("configuracion: no se pudo crear/verificar respaldo; guardado cancelado");
+            return;
+        }
         const float scale=sh/448.0f;
-        for(int i=0;i<kButtonCount;++i) std::fprintf(f,"%.2f %.2f %.2f\\n",g_buttons[i].x/scale,g_buttons[i].y/scale,g_buttons[i].size/scale);
-        std::fclose(f); Log("configuracion: guardada archivo=%s",g_configPath);
+        for(int i=0;i<kButtonCount;++i) {
+            char value[64];
+            std::snprintf(value,sizeof(value),"%.2f",g_buttons[i].x/scale);
+            SetConfigValue(lines,kButtonSections[i],"x",value);
+            std::snprintf(value,sizeof(value),"%.2f",g_buttons[i].y/scale);
+            SetConfigValue(lines,kButtonSections[i],"y",value);
+            std::snprintf(value,sizeof(value),"%.2f",g_buttons[i].size/scale);
+            SetConfigValue(lines,kButtonSections[i],"size",value);
+        }
+        EnsureConfigDefaults(lines);
+        if (!WriteConfigAtomically(lines)) {
+            Log("configuracion: error guardando atomico errno=%d",errno);
+            return;
+        }
+        Log("configuracion: guardada atomica; claves ajenas conservadas archivo=%s",g_configPath);
     }
 
     bool IsSupportedVehicle(CVehicle* v) {
@@ -416,7 +681,7 @@ namespace {
         const CRGBA fill=selected?color:CRGBA((unsigned char)(color.r*0.48f),(unsigned char)(color.g*0.48f),(unsigned char)(color.b*0.48f),210);
         CRect outer(x-2,y+size+2,x+size+2,y-2),inner(x,y+size,x+size,y);
         CSprite2d::DrawRect(outer,selected?CRGBA(255,235,80,255):border);
-        RwTexture* texture=index<3?LoadButtonTexture(index):nullptr;
+        RwTexture* texture=index<kButtonTextureCount?LoadButtonTexture(index):nullptr;
         if(texture) {
             g_buttonSprites[index].m_pTexture=texture;
             g_buttonSprites[index].Draw(x,y,size,size,CRGBA(255,255,255,selected?255:210));
@@ -448,67 +713,111 @@ namespace {
     }
 
     void HandleTouch(int actionType,int trackNum,int x,int y) {
-        (void)trackNum; ++g_touchCalls;
-        CPlayerPed* player=GetPlayerInVehicle();
-        if(!player||!IsSupportedVehicle(player->m_pVehicle)) { g_pressedButton=-1; return; }
-        const float sw=(float)RsGlobal.maximumWidth,sh=(float)RsGlobal.maximumHeight;
-        if(sw<=0||sh<=0) return;
-        LoadLayout(sw,sh);
-        const float tx=(float)x,ty=(float)y;
-        const auto now=std::chrono::steady_clock::now();
-        if(actionType==0) {
-            g_pressedButton=-1; g_dragging=false; g_pressStarted=now;
-            if(g_editMode&&tx>=10&&tx<=110&&ty>=35&&ty<=70) {
-                SetDefaultLayout(sw,sh); SaveLayout(sh); g_editMode=false; Log("configuracion: restablecida; edicion finalizada"); return;
+        (void)trackNum;
+        ++g_touchCalls;
+
+        CPlayerPed* player = GetPlayerInVehicle();
+        if (!player || !IsSupportedVehicle(player->m_pVehicle)) {
+            g_pressedButton = -1;
+            g_pressStarted = std::chrono::steady_clock::time_point{};
+            g_dragging = false;
+            return;
+        }
+
+        const float sw = static_cast<float>(RsGlobal.maximumWidth);
+        const float sh = static_cast<float>(RsGlobal.maximumHeight);
+        if (sw <= 0.0f || sh <= 0.0f) return;
+        LoadLayout(sw, sh);
+
+        const float tx = static_cast<float>(x);
+        const float ty = static_cast<float>(y);
+        const auto now = std::chrono::steady_clock::now();
+
+        // Maquina de estados del juego: 2=PRESIONAR, 3=MOVER, 1=SOLTAR.
+        if (actionType == 2) {
+            g_pressedButton = -1;
+            g_dragging = false;
+
+            for (int i = 0; i < kButtonCount; ++i) {
+                if (!Hit(tx, ty, g_buttons[i].x, g_buttons[i].y, g_buttons[i].size)) continue;
+                g_pressedButton = i;
+                g_pressStarted = now;
+                g_dragOffsetX = tx - g_buttons[i].x;
+                g_dragOffsetY = ty - g_buttons[i].y;
+                g_dragging = g_editMode;
+                Log("diagnostico toque: boton_tocado=%s indice=%d action=2 x=%d y=%d vehiculo=%s modo=%s",
+                    ButtonLabel(i), i, x, y, VehicleTypeLabel(player->m_pVehicle), LightModeLabel(g_mode));
+                return;
             }
-            for(int i=0;i<kButtonCount;++i) if(Hit(tx,ty,g_buttons[i].x,g_buttons[i].y,g_buttons[i].size)) {
-                g_pressedButton=i; g_dragOffsetX=tx-g_buttons[i].x; g_dragOffsetY=ty-g_buttons[i].y; g_dragging=g_editMode; break;
+
+            // Un toque fuera de los botones no inicia ninguna accion.
+            g_pressStarted = std::chrono::steady_clock::time_point{};
+            return;
+        }
+
+        if (actionType == 3) {
+            if (g_pressedButton < 0) return;
+
+            const long held = std::chrono::duration_cast<std::chrono::milliseconds>(
+                now - g_pressStarted).count();
+            if (!g_editMode) {
+                if (held < 500) return;
+                g_editMode = true;
+                g_dragging = true;
+                Log("edicion: iniciada por pulsacion larga boton=%s indice=%d",
+                    ButtonLabel(g_pressedButton), g_pressedButton);
+            }
+
+            if (g_editMode && g_dragging) {
+                ButtonLayout& button = g_buttons[g_pressedButton];
+                button.x = std::max(0.0f, std::min(sw - button.size, tx - g_dragOffsetX));
+                button.y = std::max(0.0f, std::min(sh - button.size, ty - g_dragOffsetY));
             }
             return;
         }
-        if(actionType==2&&g_pressedButton>=0) {
-            const long held=std::chrono::duration_cast<std::chrono::milliseconds>(now-g_pressStarted).count();
-            if(!g_editMode&&held>=500) { g_editMode=true; g_dragging=true; Log("edicion: iniciada boton=%d",g_pressedButton); }
-            if(g_editMode&&g_dragging) {
-                ButtonLayout& b=g_buttons[g_pressedButton];
-                b.x=std::max(0.0f,std::min(sw-b.size,tx-g_dragOffsetX));
-                b.y=std::max(0.0f,std::min(sh-b.size,ty-g_dragOffsetY));
-            }
-            return;
-        }
-        if(actionType==1) {
-            if(g_pressedButton>=0) {
-                const long held=std::chrono::duration_cast<std::chrono::milliseconds>(now-g_pressStarted).count();
-                if(!g_editMode&&held>=500) { g_editMode=true; Log("edicion: iniciada boton=%d",g_pressedButton); }
-                else if(g_editMode) {
-                    const float localX=tx-g_buttons[g_pressedButton].x;
-                    const float localY=ty-g_buttons[g_pressedButton].y;
-                    const float edge=g_buttons[g_pressedButton].size*0.22f;
-                    const float delta=5.0f*(sh/448.0f);
-                    if(localX<edge||localY<edge||localX>g_buttons[g_pressedButton].size-edge||localY>g_buttons[g_pressedButton].size-edge)
-                        g_buttons[g_pressedButton].size=std::max(24.0f*(sh/448.0f),g_buttons[g_pressedButton].size-delta);
-                    else
-                        g_buttons[g_pressedButton].size=std::min(100.0f*(sh/448.0f),g_buttons[g_pressedButton].size+delta);
-                    Log("edicion: tamano boton=%d nuevo=%.1f",g_pressedButton,g_buttons[g_pressedButton].size);
+
+        if (actionType == 1) {
+            if (g_pressedButton >= 0) {
+                const int selected = g_pressedButton;
+                const bool releasedOnSameButton =
+                    Hit(tx, ty, g_buttons[selected].x, g_buttons[selected].y, g_buttons[selected].size);
+
+                Log("diagnostico toque: SOLTAR boton=%s indice=%d mismo_boton=%d x=%d y=%d vehiculo=%s modo=%s edit_mode=%d",
+                    ButtonLabel(selected), selected, releasedOnSameButton ? 1 : 0, x, y,
+                    VehicleTypeLabel(player->m_pVehicle), LightModeLabel(g_mode), g_editMode ? 1 : 0);
+
+                if (g_editMode) {
                     SaveLayout(sh);
-                }
-                else {
-                    switch(g_pressedButton) {
-                        case 0:SetMode(LightMode::Low);break;
-                        case 1:SetMode(LightMode::Off);break;
-                        case 2:SetMode(LightMode::High);break;
-                        case 3:SetMode(LightMode::Fog);break;
-                        case 4:g_flashActive=true;g_flashUntil=now+std::chrono::milliseconds(200);Log("saludo: destello iniciado duracion_ms=200 modo_anterior=%s",LightModeLabel(g_mode));break;
+                } else if (releasedOnSameButton) {
+                    const LightMode before = g_mode;
+                    switch (selected) {
+                        case 0: SetMode(LightMode::Low); break;
+                        case 1: SetMode(LightMode::Off); break;
+                        case 2: SetMode(LightMode::High); break;
+                        case 3: SetMode(LightMode::Fog); break;
+                        case 4:
+                            g_flashActive = true;
+                            g_flashUntil = now + std::chrono::milliseconds(200);
+                            Log("saludo: destello iniciado duracion_ms=200 modo_anterior=%s",
+                                LightModeLabel(g_mode));
+                            break;
                     }
+                    Log("diagnostico resultado toque: boton=%s modo_anterior=%s modo_nuevo=%s vehiculo=%s",
+                        ButtonLabel(selected), LightModeLabel(before), LightModeLabel(g_mode),
+                        VehicleTypeLabel(player->m_pVehicle));
                 }
             }
-            g_pressedButton=-1;g_dragging=false;
+
+            g_pressedButton = -1;
+            g_pressStarted = std::chrono::steady_clock::time_point{};
+            g_dragging = false;
+            return;
         }
     }
 }
 
 ON_MOD_LOAD() {
-    Log("==== VehicleLights 0.1.5: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
+    Log("==== VehicleLights 0.1.6-dev: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
     PrepareTextureDirectory();
 
     Events::drawHudEvent += []() {

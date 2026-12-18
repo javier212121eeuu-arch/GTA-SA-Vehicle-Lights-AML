@@ -1,0 +1,165 @@
+name: Vehicle Lights AML CI
+run-name: "Compilación v0.1.5 · ${{ github.sha }} · ${{ github.ref_name }}"
+
+on:
+  push:
+    branches: [main, dev-0.1.6]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Pruebas de máquina de estados
+    runs-on: ubuntu-latest
+    outputs:
+      failed: ${{ steps.report.outputs.failed }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Compilar pruebas
+        id: compile-tests
+        run: g++ -std=c++17 -Wall -Wextra -Werror tests/light_mode_test.cpp -o light_mode_test
+      - name: Ejecutar pruebas
+        id: run-tests
+        run: ./light_mode_test
+      - name: Informar resultado de pruebas
+        id: report
+        if: always()
+        shell: bash
+        run: |
+          if [ "${{ steps.compile-tests.outcome }}" != "success" ] || [ "${{ steps.run-tests.outcome }}" != "success" ]; then
+            echo "failed=true" >> "$GITHUB_OUTPUT"
+            echo "## ⚠️ PRUEBAS FALLIDAS" >> "$GITHUB_STEP_SUMMARY"
+            echo "Las pruebas de máquina de estados no finalizaron correctamente. La compilación ARM64 continuará de forma independiente." >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Las pruebas de máquina de estados fallaron; se continuará con la compilación ARM64."
+          else
+            echo "failed=false" >> "$GITHUB_OUTPUT"
+            echo "## ✅ Pruebas superadas" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  build-arm64:
+    name: Compilación ARM64
+    needs: tests
+    if: always() && needs.tests.result != 'cancelled'
+    runs-on: ubuntu-latest
+    outputs:
+      tests_failed: ${{ needs.tests.outputs.failed }}
+    steps:
+      - name: Checkout mod
+        uses: actions/checkout@v5
+      - name: Checkout AML PSDK
+        uses: actions/checkout@v5
+        with:
+          repository: AndroidModLoader/aml-psdk
+          path: external/aml-psdk
+      - name: Checkout AML core headers
+        uses: actions/checkout@v5
+        with:
+          repository: AndroidModLoader/AndroidModLoader
+          path: external/aml-core
+      - name: Locate Android NDK
+        shell: bash
+        run: |
+          if [ -n "${ANDROID_NDK_LATEST_HOME:-}" ] && [ -x "$ANDROID_NDK_LATEST_HOME/ndk-build" ]; then
+            echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          elif [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk" ]; then
+            NDK_DIR="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+            test -n "$NDK_DIR"
+            echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          else
+            echo "Android NDK not found on runner" >&2
+            exit 1
+          fi
+      - name: Build ARM64 shared library
+        run: |
+          "$ANDROID_NDK_HOME/ndk-build" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk NDK_APPLICATION_MK=Application.mk
+      - name: Preserve ARM64 library for packaging
+        uses: actions/upload-artifact@v5
+        with:
+          name: arm64-library-${{ github.sha }}
+          path: libs/arm64-v8a/libVehicleLightsAML64.so
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    name: Empaquetado y subida del ZIP
+    needs: build-arm64
+    if: needs.build-arm64.result == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      sha7: ${{ steps.package.outputs.sha7 }}
+      zip_name: ${{ steps.package.outputs.zip_name }}
+    steps:
+      - name: Checkout mod
+        uses: actions/checkout@v5
+      - name: Download ARM64 library
+        uses: actions/download-artifact@v5
+        with:
+          name: arm64-library-${{ github.sha }}
+          path: libs/arm64-v8a
+      - name: Package installation ZIP
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/.*MYMOD([^,]*,[^,]*,[[:space:]]*\([^,]*\),.*/\1/p' src/main.cpp | head -n 1 | tr -d '[:space:]')"
+          if [ -z "$VERSION" ]; then
+            echo "No se pudo extraer la versión desde MYMOD en src/main.cpp" >&2
+            exit 1
+          fi
+          SHA7="$(git rev-parse --short=7 HEAD)"
+          ZIP_NAME="VehicleLightsAML-arm64-v${VERSION}-${SHA7}.zip"
+          test -s libs/arm64-v8a/libVehicleLightsAML64.so
+          mkdir -p package
+          cp libs/arm64-v8a/libVehicleLightsAML64.so package/
+          {
+            echo "Vehicle Lights AML"
+            echo "Versión: ${VERSION}"
+            echo "SHA del commit: $(git rev-parse HEAD)"
+            echo "Instalación: copiar libVehicleLightsAML64.so a la carpeta del mod VehicleLights dentro de AML/mods."
+            if [ "${{ needs.build-arm64.outputs.tests_failed }}" = "true" ]; then
+              echo "AVISO: las pruebas de máquina de estados fallaron en esta corrida; la biblioteca se compiló correctamente, pero debe probarse con precaución."
+            else
+              echo "Pruebas de máquina de estados: superadas."
+            fi
+          } > package/LEEME.txt
+          (cd package && zip -q "../${ZIP_NAME}" libVehicleLightsAML64.so LEEME.txt)
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "sha7=${SHA7}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+      - name: Upload installation ZIP
+        if: success()
+        uses: actions/upload-artifact@v5
+        with:
+          name: ${{ steps.package.outputs.zip_name }}
+          path: ${{ steps.package.outputs.zip_name }}
+          if-no-files-found: error
+          retention-days: 30
+
+  prerelease:
+    name: Publicar pre-release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: write
+    steps:
+      - name: Download installation ZIP
+        uses: actions/download-artifact@v5
+        with:
+          name: ${{ needs.package.outputs.zip_name }}
+          path: release-assets
+      - name: Publish GitHub pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.package.outputs.version }}-${{ needs.package.outputs.sha7 }}
+          name: Vehicle Lights AML v${{ needs.package.outputs.version }} (${{ needs.package.outputs.sha7 }})
+          prerelease: true
+          make_latest: false
+          files: release-assets/${{ needs.package.outputs.zip_name }}
+          fail_on_unmatched_files: true
