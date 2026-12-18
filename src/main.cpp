@@ -13,23 +13,29 @@
 
 #include "LightMode.h"
 
-MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.1, Jhonny)
+MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.2, Jhonny)
 
 namespace {
-    // Log: queda junto a los logs de tus otros mods.
-    const char* kLogPath =
-        "/storage/emulated/0/Android/data/com.rockstargames.gtasa/files/VehicleLights.log";
+    // El log se escribe en varias carpetas a la vez; la que exista, queda.
+    const char* kLogPaths[] = {
+        "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa/VehicleLights.log",
+        "/storage/emulated/0/Android/data/com.rockstargames.gtasa/VehicleLights.log",
+        "/storage/emulated/0/Android/data/com.rockstargames.gtasa/files/VehicleLights.log",
+    };
 
     __attribute__((format(printf, 1, 2)))
     void Log(const char* fmt, ...) {
-        FILE* f = std::fopen(kLogPath, "a");
-        if (!f) return;
+        char buf[512];
         va_list args;
         va_start(args, fmt);
-        std::vfprintf(f, fmt, args);
+        std::vsnprintf(buf, sizeof(buf), fmt, args);
         va_end(args);
-        std::fputc('\n', f);
-        std::fclose(f);
+        for (const char* path : kLogPaths) {
+            FILE* f = std::fopen(path, "a");
+            if (!f) continue;
+            std::fprintf(f, "%s\n", buf);
+            std::fclose(f);
+        }
     }
 
     LightMode g_mode = LightMode::Low;
@@ -110,7 +116,6 @@ namespace {
         CSprite2d::DrawRect(outer, border);
         CSprite2d::DrawRect(inner, fill);
 
-        // Faro: carcasa (corregida: antes estaba al revés) y cuatro rayos.
         const CRGBA glyph(245, 248, 250, 245);
         CRect housing(x + 24.0f, y + 35.0f, x + 37.0f, y + 13.0f);
         CSprite2d::DrawRect(housing, glyph);
@@ -122,8 +127,7 @@ namespace {
     }
 
     void DrawControls() {
-        // CUADRO ROJO DE PRUEBA: se ve siempre, aunque no estés en un carro.
-        // Si lo ves, el mod cargó y el dibujo funciona.
+        // Cuadro rojo de prueba (se ve siempre).
         CRect test(10.0f, 70.0f, 60.0f, 20.0f);
         CSprite2d::DrawRect(test, CRGBA(255, 0, 0, 255));
 
@@ -153,11 +157,12 @@ namespace {
     void HandleTouch(int actionType, int trackNum, int x, int y) {
         (void)trackNum;
         ++g_touchCalls;
-        if (g_touchCalls <= 20) {
+        if (g_touchCalls <= 30) {
             Log("touch #%u action=%d x=%d y=%d pantalla=%dx%d", g_touchCalls, actionType, x, y,
                 static_cast<int>(RsGlobal.maximumWidth), static_cast<int>(RsGlobal.maximumHeight));
         }
-        if (actionType != 0) return; // Android ACTION_DOWN
+        // Ya no se filtra por tipo de toque: cada botón fija un modo concreto,
+        // así que repetir el toque no hace daño.
         CPlayerPed* player = GetPlayerInVehicle();
         if (!player) return;
 
@@ -185,7 +190,7 @@ namespace {
 }
 
 ON_MOD_LOAD() {
-    Log("==== VehicleLights 0.1.1: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
+    Log("==== VehicleLights 0.1.2: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
 
     Events::drawHudEvent += []() {
         ++g_hudCalls;
@@ -201,8 +206,8 @@ ON_MOD_LOAD() {
         ++g_procCalls;
         if (g_procCalls == 1) Log("gameProcessEvent: primera llamada");
 
-        // Estado cada ~300 cuadros, para ver en qué paso falla.
-        if (g_procCalls % 300 == 1) {
+        const bool logNow = (g_procCalls % 300 == 1);
+        if (logNow) {
             CPlayerPed* raw = FindPlayerPed(-1);
             Log("estado: cuadro=%u hud=%u touch=%u jugador=%p", g_procCalls, g_hudCalls,
                 g_touchCalls, static_cast<void*>(raw));
@@ -226,5 +231,10 @@ ON_MOD_LOAD() {
         }
         ApplyMode(current);
         AddAuxiliaryHeadlights(current);
+
+        if (logNow) {
+            Log("  en carro: modo=%s override=%d lucesOn=%d", LightModeLabel(g_mode),
+                static_cast<int>(current->m_nOverrideLights), static_cast<int>(current->bLightsOn));
+        }
     };
 }
