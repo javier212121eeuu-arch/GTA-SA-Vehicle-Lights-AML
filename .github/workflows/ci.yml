@@ -106,7 +106,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="$(sed -n 's/.*MYMOD([^,]*,[^,]*,[[:space:]]*\\([^,]*\\),.*/\\1/p' src/main.cpp | head -n 1 | tr -d '[:space:]')"
+          VERSION="$(sed -n 's/.*MYMOD([^,]*,[^,]*,[[:space:]]*\([^,]*\),.*/\1/p' src/main.cpp | head -n 1 | tr -d '[:space:]')"
           if [ -z "$VERSION" ]; then
             echo "No se pudo extraer la versión desde MYMOD en src/main.cpp" >&2
             exit 1
