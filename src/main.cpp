@@ -68,6 +68,7 @@ namespace {
     bool g_flashActive = false;
     char g_configPath[640] = {};
     RwTexture* g_buttonTextures[3] = {nullptr,nullptr,nullptr};
+    CSprite2d g_buttonSprites[3];
     bool g_buttonTextureAttempted[3] = {false,false,false};
     const char* g_buttonFiles[3] = {"boton_bajas.png","boton_apagado.png","boton_altas.png"};
     const char* g_buttonLabels[3] = {"LOW","OFF","HIGH"};
@@ -278,7 +279,8 @@ namespace {
 
     void AddAuxiliaryHeadlights(CVehicle* vehicle) {
         if (!vehicle || !vehicle->GetMatrix()) return;
-        if (g_mode != LightMode::Low && g_mode != LightMode::High && g_mode != LightMode::Fog) return;
+        if (!g_flashActive && g_mode != LightMode::Low && g_mode != LightMode::High && g_mode != LightMode::Fog) return;
+        const LightMode lightMode = g_flashActive ? LightMode::High : g_mode;
 
         const CVector position = vehicle->GetPosition();
         const CVector right = vehicle->GetRight();
@@ -287,20 +289,20 @@ namespace {
         const float lateral = 0.42f;
         const float forwardOffset = 1.55f;
         const float height = 0.48f;
-        const float range = (g_mode == LightMode::High) ? 72.0f : (g_mode == LightMode::Fog ? 27.0f : 25.0f);
-        const float intensity = (g_mode == LightMode::High) ? 1.15f : (g_mode == LightMode::Fog ? 0.72f : 0.55f);
+        const float range = (lightMode == LightMode::High) ? 72.0f : (lightMode == LightMode::Fog ? 27.0f : 25.0f);
+        const float intensity = (lightMode == LightMode::High) ? 1.15f : (lightMode == LightMode::Fog ? 0.72f : 0.55f);
         const CVector direction = forward;
 
         const CVector leftLamp = position - right * lateral + forward * forwardOffset + up * height;
         const CVector rightLamp = position + right * lateral + forward * forwardOffset + up * height;
 
-        const u8 fog = (g_mode == LightMode::Fog) ? FOGEFF_ON : FOGEFF_OFF;
-        const float spread = (g_mode == LightMode::Fog) ? 0.20f : 0.0f;
+        const u8 fog = (lightMode == LightMode::Fog) ? FOGEFF_ON : FOGEFF_OFF;
+        const float spread = (lightMode == LightMode::Fog) ? 0.20f : 0.0f;
         CPointLights::AddLight(PLTYPE_SPOTLIGHT, leftLamp, direction + right * spread, range,
             intensity, intensity, intensity, fog, false, vehicle);
         CPointLights::AddLight(PLTYPE_SPOTLIGHT, rightLamp, direction - right * spread, range,
             intensity, intensity, intensity, fog, false, vehicle);
-        if (g_mode == LightMode::Fog) {
+        if (lightMode == LightMode::Fog) {
             const CVector centerLamp = position + forward * forwardOffset + up * height;
             CPointLights::AddLight(PLTYPE_SPOTLIGHT, centerLamp, direction, range,
                 intensity * 0.75f, intensity * 0.75f, intensity * 0.75f, fog, false, vehicle);
@@ -318,6 +320,8 @@ namespace {
             vehicle->bLightsOn = true;
         }
     }
+
+    bool IsSupportedVehicle(CVehicle* v);
 
     void SetMode(LightMode mode) {
         CPlayerPed* player = GetPlayerInVehicle();
@@ -413,8 +417,8 @@ namespace {
         CSprite2d::DrawRect(outer,selected?CRGBA(255,235,80,255):border);
         RwTexture* texture=index<3?LoadButtonTexture(index):nullptr;
         if(texture) {
-            CSprite2d sprite; sprite.m_pTexture=texture;
-            sprite.Draw(x,y,size,size,CRGBA(255,255,255,selected?255:210));
+            g_buttonSprites[index].m_pTexture=texture;
+            g_buttonSprites[index].Draw(x,y,size,size,CRGBA(255,255,255,selected?255:210));
         } else {
             CSprite2d::DrawRect(inner,fill);
             const CRGBA glyph(245,248,250,245);
@@ -454,7 +458,7 @@ namespace {
         if(actionType==0) {
             g_pressedButton=-1; g_dragging=false; g_pressStarted=now;
             if(g_editMode&&tx>=10&&tx<=110&&ty>=35&&ty<=70) {
-                SetDefaultLayout(sw,sh); SaveLayout(sh); Log("configuracion: restablecida"); return;
+                SetDefaultLayout(sw,sh); SaveLayout(sh); g_editMode=false; Log("configuracion: restablecida; edicion finalizada"); return;
             }
             for(int i=0;i<kButtonCount;++i) if(Hit(tx,ty,g_buttons[i].x,g_buttons[i].y,g_buttons[i].size)) {
                 g_pressedButton=i; g_dragOffsetX=tx-g_buttons[i].x; g_dragOffsetY=ty-g_buttons[i].y; break;
@@ -475,7 +479,13 @@ namespace {
             if(g_pressedButton>=0) {
                 const long held=std::chrono::duration_cast<std::chrono::milliseconds>(now-g_pressStarted).count();
                 if(!g_editMode&&held>=500) { g_editMode=true; Log("edicion: iniciada boton=%d",g_pressedButton); }
-                else if(g_editMode) SaveLayout(sh);
+                else if(g_editMode) {
+                    if(std::fabs(tx-g_buttons[g_pressedButton].x-g_buttons[g_pressedButton].size*0.5f)<g_buttons[g_pressedButton].size*0.35f && std::fabs(ty-g_buttons[g_pressedButton].y-g_buttons[g_pressedButton].size*0.5f)<g_buttons[g_pressedButton].size*0.35f) {
+                        g_buttons[g_pressedButton].size=std::min(100.0f*(sh/448.0f),g_buttons[g_pressedButton].size+5.0f*(sh/448.0f));
+                        Log("edicion: tamano boton=%d nuevo=%.1f",g_pressedButton,g_buttons[g_pressedButton].size);
+                    }
+                    SaveLayout(sh);
+                }
                 else {
                     switch(g_pressedButton) {
                         case 0:SetMode(LightMode::Low);break;
