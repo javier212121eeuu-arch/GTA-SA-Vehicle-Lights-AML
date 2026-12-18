@@ -15,8 +15,8 @@ namespace {
     LightMode g_mode = LightMode::Low;
     CVehicle* g_lastVehicle = nullptr;
 
-    constexpr float kButtonSize = 48.0f;
-    constexpr float kGap = 9.0f;
+    constexpr float kButtonSize = 43.0f;
+    constexpr float kGap = 7.0f;
     constexpr float kRightMargin = 14.0f;
     constexpr float kBottomMargin = 18.0f;
 
@@ -89,13 +89,15 @@ namespace {
         const float gap = kGap * scale;
         const float right = sw - kRightMargin * scale;
         const float y = sh - (kBottomMargin * scale) - size;
-        const float x3 = right - size;
+        const float x4 = right - size;
+        const float x3 = x4 - gap - size;
         const float x2 = x3 - gap - size;
         const float x1 = x2 - gap - size;
 
         DrawButton(x1, y, CRGBA(20, 220, 75, 235), g_mode == LightMode::Low);
         DrawButton(x2, y, CRGBA(205, 210, 215, 235), g_mode == LightMode::Off);
         DrawButton(x3, y, CRGBA(20, 145, 245, 235), g_mode == LightMode::High);
+        DrawButton(x4, y, CRGBA(35, 190, 210, 235), g_mode == LightMode::Fog);
     }
 
     void HandleTouch(int actionType, int trackNum, int x, int y) {
@@ -113,7 +115,8 @@ namespace {
         const float gap = kGap * scale;
         const float right = sw - kRightMargin * scale;
         const float top = sh - (kBottomMargin * scale) - size;
-        const float x3 = right - size;
+        const float x4 = right - size;
+        const float x3 = x4 - gap - size;
         const float x2 = x3 - gap - size;
         const float x1 = x2 - gap - size;
 
@@ -122,6 +125,7 @@ namespace {
         if (Hit(tx, ty, x1, top, size)) SetMode(LightMode::Low);
         else if (Hit(tx, ty, x2, top, size)) SetMode(LightMode::Off);
         else if (Hit(tx, ty, x3, top, size)) SetMode(LightMode::High);
+        else if (Hit(tx, ty, x4, top, size)) SetMode(LightMode::Fog);
     }
 }
 
