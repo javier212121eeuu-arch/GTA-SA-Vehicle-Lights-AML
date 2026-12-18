@@ -5,9 +5,11 @@ int main() {
     using M = LightMode;
     assert(NextLightMode(M::Low) == M::Off);
     assert(NextLightMode(M::Off) == M::High);
-    assert(NextLightMode(M::High) == M::Low);
+    assert(NextLightMode(M::High) == M::Fog);
+    assert(NextLightMode(M::Fog) == M::Low);
     assert(LightModeLabel(M::Low)[0] == 'L');
     assert(LightModeLabel(M::Off)[0] == 'O');
     assert(LightModeLabel(M::High)[0] == 'H');
+    assert(LightModeLabel(M::Fog)[0] == 'F');
     return 0;
 }
