@@ -1,0 +1,34 @@
+name: Build Android AML plugin
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout mod
+        uses: actions/checkout@v4
+      - name: Checkout AML PSDK
+        uses: actions/checkout@v4
+        with:
+          repository: AndroidModLoader/aml-psdk
+          path: external/aml-psdk
+      - name: Install Android NDK
+        uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+      - name: Build ARM64 shared library
+        run: |
+          "$ANDROID_NDK_HOME/ndk-build" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk NDK_APPLICATION_MK=Application.mk
+      - name: Upload plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: VehicleLightsAML-arm64
+          path: libs/arm64-v8a/libVehicleLightsAML64.so
+          if-no-files-found: error
+          retention-days: 30
