@@ -29,10 +29,17 @@ namespace {
     void ApplyMode(CVehicle* vehicle) {
         if (!vehicle) return;
 
-        // The public PSDK exposes the native on/off flag only.
-        // LOW and HIGH both request the game's normal headlights ON.
-        // A separate high-beam effect needs a verified Android render path.
-        vehicle->bLightsOn = (g_mode != LightMode::Off);
+        // Android PSDK CVehicle declares m_nOverrideLights:
+        // 0 = normal game behavior, 1 = force vehicle lights OFF, 2 = force ON.
+        // Use the engine override as well as bLightsOn so the vehicle-light
+        // renderer receives an explicit request instead of only a status bit.
+        if (g_mode == LightMode::Off) {
+            vehicle->m_nOverrideLights = 1;
+            vehicle->bLightsOn = false;
+        } else {
+            vehicle->m_nOverrideLights = 2;
+            vehicle->bLightsOn = true;
+        }
     }
 
     void SetMode(LightMode mode) {
