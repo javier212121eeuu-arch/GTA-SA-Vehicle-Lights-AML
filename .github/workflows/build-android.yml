@@ -13,15 +13,23 @@ jobs:
       - name: Checkout mod
         uses: actions/checkout@v5
       - name: Checkout AML PSDK
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: AndroidModLoader/aml-psdk
           path: external/aml-psdk
-      - name: Install Android NDK
-        uses: nttld/setup-ndk@v1
-        id: ndk
-        with:
-          ndk-version: r27c
+      - name: Locate Android NDK
+        shell: bash
+        run: |
+          if [ -n "${ANDROID_NDK_LATEST_HOME:-}" ] && [ -x "$ANDROID_NDK_LATEST_HOME/ndk-build" ]; then
+            echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          elif [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk" ]; then
+            NDK_DIR="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+            test -n "$NDK_DIR"
+            echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          else
+            echo "Android NDK not found on runner" >&2
+            exit 1
+          fi
       - name: Build ARM64 shared library
         run: |
           "$ANDROID_NDK_HOME/ndk-build" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk NDK_APPLICATION_MK=Application.mk
