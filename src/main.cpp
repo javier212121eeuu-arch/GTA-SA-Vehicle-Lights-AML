@@ -700,9 +700,12 @@ namespace {
     void HandleTouch(int actionType,int trackNum,int x,int y) {
         (void)trackNum;
         ++g_touchCalls;
+
         CPlayerPed* player = GetPlayerInVehicle();
         if (!player || !IsSupportedVehicle(player->m_pVehicle)) {
             g_pressedButton = -1;
+            g_pressStarted = std::chrono::steady_clock::time_point{};
+            g_dragging = false;
             return;
         }
 
@@ -715,96 +718,62 @@ namespace {
         const float ty = static_cast<float>(y);
         const auto now = std::chrono::steady_clock::now();
 
-        // Mantener la edicion (pulsacion larga y arrastre) de 0.1.5.
-        // Fuera de edicion, la seleccion se basa en coordenadas en CUALQUIER
-        // evento tactil, como en 0.1.4; no exige la pareja DOWN/UP.
-        if (!g_editMode && g_pressedButton < 0 && actionType != 0) {
-            for (int i = 0; i < kButtonCount; ++i) {
-                if (!Hit(tx, ty, g_buttons[i].x, g_buttons[i].y, g_buttons[i].size)) continue;
-                Log("diagnostico toque: evento_directo action=%d boton=%s indice=%d x=%d y=%d vehiculo=%s modo=%s",
-                    actionType, ButtonLabel(i), i, x, y, VehicleTypeLabel(player->m_pVehicle), LightModeLabel(g_mode));
-                const LightMode before = g_mode;
-                switch (i) {
-                    case 0: SetMode(LightMode::Low); break;
-                    case 1: SetMode(LightMode::Off); break;
-                    case 2: SetMode(LightMode::High); break;
-                    case 3: SetMode(LightMode::Fog); break;
-                    case 4:
-                        g_flashActive = true;
-                        g_flashUntil = now + std::chrono::milliseconds(200);
-                        Log("saludo: destello iniciado duracion_ms=200 modo_anterior=%s", LightModeLabel(g_mode));
-                        break;
-                }
-                Log("diagnostico resultado toque: boton=%s modo_anterior=%s modo_nuevo=%s vehiculo=%s",
-                    ButtonLabel(i), LightModeLabel(before), LightModeLabel(g_mode), VehicleTypeLabel(player->m_pVehicle));
-                return;
-            }
-        }
-
-        if (actionType == 0) {
-            Log("diagnostico toque: DOWN x=%d y=%d vehiculo=%s modo=%s edit_mode=%d",
-                x, y, VehicleTypeLabel(player->m_pVehicle), LightModeLabel(g_mode), g_editMode ? 1 : 0);
+        // Maquina de estados del juego: 2=PRESIONAR, 3=MOVER, 1=SOLTAR.
+        if (actionType == 2) {
             g_pressedButton = -1;
             g_dragging = false;
-            g_pressStarted = now;
-            if (g_editMode && tx >= 10 && tx <= 110 && ty >= 35 && ty <= 70) {
-                SetDefaultLayout(sw, sh);
-                SaveLayout(sh);
-                g_editMode = false;
-                Log("configuracion: restablecida; edicion finalizada");
-                return;
-            }
+
             for (int i = 0; i < kButtonCount; ++i) {
                 if (!Hit(tx, ty, g_buttons[i].x, g_buttons[i].y, g_buttons[i].size)) continue;
                 g_pressedButton = i;
+                g_pressStarted = now;
                 g_dragOffsetX = tx - g_buttons[i].x;
                 g_dragOffsetY = ty - g_buttons[i].y;
                 g_dragging = g_editMode;
-                Log("diagnostico toque: boton_detectado=%s indice=%d", ButtonLabel(i), i);
-                break;
+                Log("diagnostico toque: boton_tocado=%s indice=%d action=2 x=%d y=%d vehiculo=%s modo=%s",
+                    ButtonLabel(i), i, x, y, VehicleTypeLabel(player->m_pVehicle), LightModeLabel(g_mode));
+                return;
             }
+
+            // Un toque fuera de los botones no inicia ninguna accion.
+            g_pressStarted = std::chrono::steady_clock::time_point{};
             return;
         }
 
-        if (actionType == 2 && g_pressedButton >= 0) {
-            const long held = std::chrono::duration_cast<std::chrono::milliseconds>(now - g_pressStarted).count();
-            if (!g_editMode && held >= 500) {
+        if (actionType == 3) {
+            if (g_pressedButton < 0) return;
+
+            const long held = std::chrono::duration_cast<std::chrono::milliseconds>(
+                now - g_pressStarted).count();
+            if (!g_editMode) {
+                if (held < 500) return;
                 g_editMode = true;
                 g_dragging = true;
-                Log("edicion: iniciada boton=%d", g_pressedButton);
+                Log("edicion: iniciada por pulsacion larga boton=%s indice=%d",
+                    ButtonLabel(g_pressedButton), g_pressedButton);
             }
+
             if (g_editMode && g_dragging) {
-                ButtonLayout& b = g_buttons[g_pressedButton];
-                b.x = std::max(0.0f, std::min(sw - b.size, tx - g_dragOffsetX));
-                b.y = std::max(0.0f, std::min(sh - b.size, ty - g_dragOffsetY));
+                ButtonLayout& button = g_buttons[g_pressedButton];
+                button.x = std::max(0.0f, std::min(sw - button.size, tx - g_dragOffsetX));
+                button.y = std::max(0.0f, std::min(sh - button.size, ty - g_dragOffsetY));
             }
             return;
         }
 
         if (actionType == 1) {
             if (g_pressedButton >= 0) {
-                Log("diagnostico toque: UP boton=%s indice=%d x=%d y=%d vehiculo=%s modo=%s",
-                    ButtonLabel(g_pressedButton), g_pressedButton, x, y,
-                    VehicleTypeLabel(player->m_pVehicle), LightModeLabel(g_mode));
-                const long held = std::chrono::duration_cast<std::chrono::milliseconds>(now - g_pressStarted).count();
-                if (!g_editMode && held >= 500) {
-                    g_editMode = true;
-                    Log("edicion: iniciada boton=%d", g_pressedButton);
-                } else if (g_editMode) {
-                    const float localX = tx - g_buttons[g_pressedButton].x;
-                    const float localY = ty - g_buttons[g_pressedButton].y;
-                    const float edge = g_buttons[g_pressedButton].size * 0.22f;
-                    const float delta = 5.0f * (sh / 448.0f);
-                    if (localX < edge || localY < edge ||
-                        localX > g_buttons[g_pressedButton].size - edge ||
-                        localY > g_buttons[g_pressedButton].size - edge)
-                        g_buttons[g_pressedButton].size = std::max(24.0f * (sh / 448.0f), g_buttons[g_pressedButton].size - delta);
-                    else
-                        g_buttons[g_pressedButton].size = std::min(100.0f * (sh / 448.0f), g_buttons[g_pressedButton].size + delta);
-                    Log("edicion: tamano boton=%d nuevo=%.1f", g_pressedButton, g_buttons[g_pressedButton].size);
+                const int selected = g_pressedButton;
+                const bool releasedOnSameButton =
+                    Hit(tx, ty, g_buttons[selected].x, g_buttons[selected].y, g_buttons[selected].size);
+
+                Log("diagnostico toque: SOLTAR boton=%s indice=%d mismo_boton=%d x=%d y=%d vehiculo=%s modo=%s edit_mode=%d",
+                    ButtonLabel(selected), selected, releasedOnSameButton ? 1 : 0, x, y,
+                    VehicleTypeLabel(player->m_pVehicle), LightModeLabel(g_mode), g_editMode ? 1 : 0);
+
+                if (g_editMode) {
                     SaveLayout(sh);
-                } else {
-                    const int selected = g_pressedButton;
+                } else if (releasedOnSameButton) {
                     const LightMode before = g_mode;
                     switch (selected) {
                         case 0: SetMode(LightMode::Low); break;
@@ -814,15 +783,20 @@ namespace {
                         case 4:
                             g_flashActive = true;
                             g_flashUntil = now + std::chrono::milliseconds(200);
-                            Log("saludo: destello iniciado duracion_ms=200 modo_anterior=%s", LightModeLabel(g_mode));
+                            Log("saludo: destello iniciado duracion_ms=200 modo_anterior=%s",
+                                LightModeLabel(g_mode));
                             break;
                     }
                     Log("diagnostico resultado toque: boton=%s modo_anterior=%s modo_nuevo=%s vehiculo=%s",
-                        ButtonLabel(selected), LightModeLabel(before), LightModeLabel(g_mode), VehicleTypeLabel(player->m_pVehicle));
+                        ButtonLabel(selected), LightModeLabel(before), LightModeLabel(g_mode),
+                        VehicleTypeLabel(player->m_pVehicle));
                 }
             }
+
             g_pressedButton = -1;
+            g_pressStarted = std::chrono::steady_clock::time_point{};
             g_dragging = false;
+            return;
         }
     }
 }
