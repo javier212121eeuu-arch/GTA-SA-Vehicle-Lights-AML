@@ -18,13 +18,14 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <chrono>
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 
 #include "LightMode.h"
 
-MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.4, Jhonny)
+MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.5, Jhonny)
 
 namespace {
     // El log se escribe en varias carpetas a la vez; la que exista, queda.
@@ -55,6 +56,21 @@ namespace {
     unsigned g_hudCalls = 0;
     unsigned g_procCalls = 0;
     unsigned g_touchCalls = 0;
+
+    constexpr int kButtonCount = 5;
+    struct ButtonLayout { float x, y, size; };
+    ButtonLayout g_buttons[kButtonCount] = {};
+    bool g_layoutLoaded = false, g_editMode = false, g_dragging = false;
+    int g_pressedButton = -1;
+    float g_dragOffsetX = 0.0f, g_dragOffsetY = 0.0f;
+    std::chrono::steady_clock::time_point g_pressStarted;
+    std::chrono::steady_clock::time_point g_flashUntil;
+    bool g_flashActive = false;
+    char g_configPath[640] = {};
+    RwTexture* g_buttonTextures[3] = {nullptr,nullptr,nullptr};
+    bool g_buttonTextureAttempted[3] = {false,false,false};
+    const char* g_buttonFiles[3] = {"boton_bajas.png","boton_apagado.png","boton_altas.png"};
+    const char* g_buttonLabels[3] = {"LOW","OFF","HIGH"};
 
     constexpr float kButtonSize = 43.0f;
     constexpr float kGap = 7.0f;
@@ -136,12 +152,13 @@ namespace {
             return;
         }
         Log("texturas: carpeta final=%s estado=%s", g_textureDirectory, existed ? "ya_existia" : "creada");
+        std::snprintf(g_configPath,sizeof(g_configPath),"%s/config.ini",root);
         char readme[600];
         std::snprintf(readme, sizeof(readme), "%s/LEEME.txt", root);
         FILE* f = std::fopen(readme, "w");
         if (f) {
             std::fprintf(f,
-                "Vehicle Lights v0.1.4 - texturas PNG RGBA, 256x256 o 512x512.\n"
+                "Vehicle Lights v0.1.5 - texturas PNG RGBA, 256x256 o 512x512.\n"
                 "Coloca un solo haz centrado en cada archivo:\n"
                 "haz_baja.png = LOW\n"
                 "haz_alta.png = HIGH\n"
@@ -208,10 +225,11 @@ namespace {
     // Haz con textura proyectado sobre la pista, uno por faro.
     void AddGroundBeams(CVehicle* vehicle) {
         if (!vehicle || !vehicle->GetMatrix()) return;
-        if (g_mode == LightMode::Off) return;
+        const LightMode drawMode = g_flashActive ? LightMode::High : g_mode;
+        if (drawMode == LightMode::Off) return;
 
-        const bool high = (g_mode == LightMode::High);
-        const bool fogMode = (g_mode == LightMode::Fog);
+        const bool high = (drawMode == LightMode::High);
+        const bool fogMode = (drawMode == LightMode::Fog);
         const BeamTextureMode textureMode = high ? BeamTextureMode::High :
             (fogMode ? BeamTextureMode::Fog : BeamTextureMode::Low);
         RwTexture* tex = GetModeBeamTexture(textureMode);
@@ -236,7 +254,7 @@ namespace {
         fx /= fl; fy /= fl; rx /= rl; ry /= rl;
 
         const float lateral = 0.42f;
-        const bool singleLamp = vehicle->IsBike() || vehicle->IsBMX();
+        const bool singleLamp = !vehicle->IsBike();
         const int firstSide = singleLamp ? 0 : -1;
         const int lastSide = singleLamp ? 0 : 1;
         for (int side = firstSide; side <= lastSide; side += 2) {
@@ -260,7 +278,7 @@ namespace {
 
     void AddAuxiliaryHeadlights(CVehicle* vehicle) {
         if (!vehicle || !vehicle->GetMatrix()) return;
-        if (g_mode != LightMode::High && g_mode != LightMode::Fog) return;
+        if (g_mode != LightMode::Low && g_mode != LightMode::High && g_mode != LightMode::Fog) return;
 
         const CVector position = vehicle->GetPosition();
         const CVector right = vehicle->GetRight();
@@ -269,24 +287,30 @@ namespace {
         const float lateral = 0.42f;
         const float forwardOffset = 1.55f;
         const float height = 0.48f;
-        const float range = (g_mode == LightMode::High) ? 72.0f : 27.0f;
-        const float intensity = (g_mode == LightMode::High) ? 1.15f : 0.72f;
+        const float range = (g_mode == LightMode::High) ? 72.0f : (g_mode == LightMode::Fog ? 27.0f : 25.0f);
+        const float intensity = (g_mode == LightMode::High) ? 1.15f : (g_mode == LightMode::Fog ? 0.72f : 0.55f);
         const CVector direction = forward;
 
         const CVector leftLamp = position - right * lateral + forward * forwardOffset + up * height;
         const CVector rightLamp = position + right * lateral + forward * forwardOffset + up * height;
 
         const u8 fog = (g_mode == LightMode::Fog) ? FOGEFF_ON : FOGEFF_OFF;
-        CPointLights::AddLight(PLTYPE_SPOTLIGHT, leftLamp, direction, range,
+        const float spread = (g_mode == LightMode::Fog) ? 0.20f : 0.0f;
+        CPointLights::AddLight(PLTYPE_SPOTLIGHT, leftLamp, direction + right * spread, range,
             intensity, intensity, intensity, fog, false, vehicle);
-        CPointLights::AddLight(PLTYPE_SPOTLIGHT, rightLamp, direction, range,
+        CPointLights::AddLight(PLTYPE_SPOTLIGHT, rightLamp, direction - right * spread, range,
             intensity, intensity, intensity, fog, false, vehicle);
+        if (g_mode == LightMode::Fog) {
+            const CVector centerLamp = position + forward * forwardOffset + up * height;
+            CPointLights::AddLight(PLTYPE_SPOTLIGHT, centerLamp, direction, range,
+                intensity * 0.75f, intensity * 0.75f, intensity * 0.75f, fog, false, vehicle);
+        }
     }
 
     void ApplyMode(CVehicle* vehicle) {
         if (!vehicle) return;
 
-        if (g_mode == LightMode::Off) {
+        if (g_mode == LightMode::Off && !g_flashActive) {
             vehicle->m_nOverrideLights = 1;
             vehicle->bLightsOn = false;
         } else {
@@ -297,7 +321,7 @@ namespace {
 
     void SetMode(LightMode mode) {
         CPlayerPed* player = GetPlayerInVehicle();
-        if (!player) return;
+        if (!player || !IsSupportedVehicle(player->m_pVehicle)) return;
         g_mode = mode;
         g_lastVehicle = player->m_pVehicle;
         Log("SetMode -> %s", LightModeLabel(mode));
@@ -308,90 +332,167 @@ namespace {
         return x >= left && x <= left + size && y >= top && y <= top + size;
     }
 
-    void DrawButton(float x, float y, const CRGBA& color, bool selected) {
-        const CRGBA border(15, 20, 25, 210);
-        const CRGBA fill = selected ? color : CRGBA(
-            static_cast<unsigned char>(color.r * 0.48f),
-            static_cast<unsigned char>(color.g * 0.48f),
-            static_cast<unsigned char>(color.b * 0.48f), 210);
-        CRect outer(x - 2.0f, y + kButtonSize + 2.0f, x + kButtonSize + 2.0f, y - 2.0f);
-        CRect inner(x, y + kButtonSize, x + kButtonSize, y);
-        CSprite2d::DrawRect(outer, border);
-        CSprite2d::DrawRect(inner, fill);
 
-        const CRGBA glyph(245, 248, 250, 245);
-        CRect housing(x + 24.0f, y + 35.0f, x + 37.0f, y + 13.0f);
-        CSprite2d::DrawRect(housing, glyph);
-        for (int i = 0; i < 4; ++i) {
-            float yy = y + 14.0f + i * 6.0f;
-            CRect beam(x + 8.0f, yy + 2.0f, x + 20.0f, yy);
-            CSprite2d::DrawRect(beam, glyph);
+    RwTexture* LoadButtonTexture(int index) {
+        if(index<0||index>=3) return nullptr;
+        if(g_buttonTextureAttempted[index]) return g_buttonTextures[index];
+        g_buttonTextureAttempted[index]=true;
+        PrepareTextureDirectory();
+        char path[640];
+        if(!g_textureDirectory[0]) {
+            Log("boton %s: ruta no disponible; respaldo_solido=si",g_buttonLabels[index]); return nullptr;
+        }
+        std::snprintf(path,sizeof(path),"%s/%s",g_textureDirectory,g_buttonFiles[index]);
+        int w=0,h=0,c=0;
+        stbi_uc* pixels=stbi_load(path,&w,&h,&c,4);
+        if(!pixels) {
+            Log("boton %s: archivo=%s decode=fallo motivo=%s respaldo_solido=si",g_buttonLabels[index],g_buttonFiles[index],stbi_failure_reason()?stbi_failure_reason():"desconocido");
+            return nullptr;
+        }
+        if(!((w==256||w==512)&&(h==256||h==512))) {
+            Log("boton %s: archivo=%s dimensiones=%dx%d invalidas respaldo_solido=si",g_buttonLabels[index],g_buttonFiles[index],w,h);
+            stbi_image_free(pixels); return nullptr;
+        }
+        RwImage* image=RwImageCreate(w,h,32);
+        if(!image||!RwImageAllocatePixels(image)||!image->cpPixels||image->stride<w*4) {
+            Log("boton %s: RwImage fallo respaldo_solido=si",g_buttonLabels[index]);
+            if(image) RwImageDestroy(image); stbi_image_free(pixels); return nullptr;
+        }
+        for(int y=0;y<h;++y) std::memcpy(image->cpPixels+y*image->stride,pixels+y*w*4,w*4);
+        stbi_image_free(pixels);
+        g_buttonTextures[index]=TextureUtils::CreateFromImage(image,g_buttonFiles[index],rwFILTERLINEAR);
+        RwImageDestroy(image);
+        if(!g_buttonTextures[index]||!g_buttonTextures[index]->raster) {
+            Log("boton %s: textura=fallo respaldo_solido=si",g_buttonLabels[index]);
+            if(g_buttonTextures[index]) RwTextureDestroy(g_buttonTextures[index]);
+            g_buttonTextures[index]=nullptr; return nullptr;
+        }
+        Log("boton %s: archivo=%s encontrado=si dimensiones=%dx%d textura=personalizada",g_buttonLabels[index],g_buttonFiles[index],w,h);
+        return g_buttonTextures[index];
+    }
+
+    void SetDefaultLayout(float sw,float sh) {
+        const float scale=sh/448.0f, size=43.0f*scale, gap=7.0f*scale;
+        const float total=5.0f*size+4.0f*gap;
+        const float start=(sw-total)*0.5f, y=sh-10.0f*scale-size;
+        for(int i=0;i<kButtonCount;++i) g_buttons[i]={start+i*(size+gap),y,size};
+    }
+
+    void LoadLayout(float sw,float sh) {
+        if(g_layoutLoaded) return;
+        g_layoutLoaded=true; SetDefaultLayout(sw,sh);
+        FILE* f=g_configPath[0]?std::fopen(g_configPath,"r"):nullptr;
+        if(!f) { Log("configuracion: no encontrada; valores por defecto"); return; }
+        const float scale=sh/448.0f; int loaded=0;
+        for(int i=0;i<kButtonCount;++i) {
+            float x,y,z;
+            if(std::fscanf(f,"%f %f %f",&x,&y,&z)==3&&z>=24.0f&&z<=100.0f) {
+                g_buttons[i]={x*scale,y*scale,z*scale}; ++loaded;
+            }
+        }
+        std::fclose(f); Log("configuracion: cargada=%d/%d archivo=%s",loaded,kButtonCount,g_configPath);
+    }
+
+    void SaveLayout(float sh) {
+        if(!g_configPath[0]) { Log("configuracion: ruta no disponible; no guardada"); return; }
+        FILE* f=std::fopen(g_configPath,"w");
+        if(!f) { Log("configuracion: error guardando errno=%d",errno); return; }
+        const float scale=sh/448.0f;
+        for(int i=0;i<kButtonCount;++i) std::fprintf(f,"%.2f %.2f %.2f\\n",g_buttons[i].x/scale,g_buttons[i].y/scale,g_buttons[i].size/scale);
+        std::fclose(f); Log("configuracion: guardada archivo=%s",g_configPath);
+    }
+
+    bool IsSupportedVehicle(CVehicle* v) {
+        return v&&(v->IsAutomobile()||v->IsMonsterTruck()||v->IsQuad()||v->IsBike());
+    }
+
+    void DrawButton(float x,float y,float size,int index,const CRGBA& color,bool selected) {
+        const CRGBA border(15,20,25,210);
+        const CRGBA fill=selected?color:CRGBA((unsigned char)(color.r*0.48f),(unsigned char)(color.g*0.48f),(unsigned char)(color.b*0.48f),210);
+        CRect outer(x-2,y+size+2,x+size+2,y-2),inner(x,y+size,x+size,y);
+        CSprite2d::DrawRect(outer,selected?CRGBA(255,235,80,255):border);
+        RwTexture* texture=index<3?LoadButtonTexture(index):nullptr;
+        if(texture) {
+            CSprite2d sprite; sprite.m_pTexture=texture;
+            sprite.Draw(x,y,size,size,CRGBA(255,255,255,selected?255:210));
+        } else {
+            CSprite2d::DrawRect(inner,fill);
+            const CRGBA glyph(245,248,250,245);
+            CRect housing(x+size*0.56f,y+size*0.80f,x+size*0.86f,y+size*0.30f);
+            CSprite2d::DrawRect(housing,glyph);
+            for(int i=0;i<3;++i) {
+                float yy=y+size*0.32f+i*size*0.13f;
+                CRect beam(x+size*0.18f,yy+size*0.04f,x+size*0.48f,yy);
+                CSprite2d::DrawRect(beam,glyph);
+            }
         }
     }
+
 
     void DrawControls() {
-        // Cuadro rojo de prueba (se ve siempre).
-        CRect test(10.0f, 70.0f, 60.0f, 20.0f);
-        CSprite2d::DrawRect(test, CRGBA(255, 0, 0, 255));
-
-        CPlayerPed* player = GetPlayerInVehicle();
-        if (!player) return;
-
-        const float sw = static_cast<float>(RsGlobal.maximumWidth);
-        const float sh = static_cast<float>(RsGlobal.maximumHeight);
-        if (sw <= 0.0f || sh <= 0.0f) return;
-
-        const float scale = sh / 448.0f;
-        const float size = kButtonSize * scale;
-        const float gap = kGap * scale;
-        const float totalWidth = (size * 4.0f) + (gap * 3.0f);
-        const float x1 = (sw - totalWidth) * 0.5f;
-        const float x2 = x1 + size + gap;
-        const float x3 = x2 + size + gap;
-        const float x4 = x3 + size + gap;
-        const float y = sh - (kBottomMargin * scale) - size;
-
-        DrawButton(x1, y, CRGBA(20, 220, 75, 235), g_mode == LightMode::Low);
-        DrawButton(x2, y, CRGBA(205, 210, 215, 235), g_mode == LightMode::Off);
-        DrawButton(x3, y, CRGBA(20, 145, 245, 235), g_mode == LightMode::High);
-        DrawButton(x4, y, CRGBA(35, 190, 210, 235), g_mode == LightMode::Fog);
+        CPlayerPed* player=GetPlayerInVehicle();
+        if(!player||!IsSupportedVehicle(player->m_pVehicle)) return;
+        const float sw=(float)RsGlobal.maximumWidth,sh=(float)RsGlobal.maximumHeight;
+        if(sw<=0||sh<=0) return;
+        LoadLayout(sw,sh);
+        const CRGBA colors[kButtonCount]={CRGBA(20,220,75,235),CRGBA(205,210,215,235),CRGBA(20,145,245,235),CRGBA(35,190,210,235),CRGBA(245,180,35,235)};
+        for(int i=0;i<kButtonCount;++i)
+            DrawButton(g_buttons[i].x,g_buttons[i].y,g_buttons[i].size,i,colors[i],
+                (i==0&&g_mode==LightMode::Low)||(i==1&&g_mode==LightMode::Off)||(i==2&&g_mode==LightMode::High)||(i==3&&g_mode==LightMode::Fog));
+        if(g_editMode) CSprite2d::DrawRect(CRect(10,70,110,35),CRGBA(245,180,35,235));
     }
 
-    void HandleTouch(int actionType, int trackNum, int x, int y) {
-        (void)trackNum;
-        ++g_touchCalls;
-        if (g_touchCalls <= 30) {
-            Log("touch #%u action=%d x=%d y=%d pantalla=%dx%d", g_touchCalls, actionType, x, y,
-                static_cast<int>(RsGlobal.maximumWidth), static_cast<int>(RsGlobal.maximumHeight));
+    void HandleTouch(int actionType,int trackNum,int x,int y) {
+        (void)trackNum; ++g_touchCalls;
+        CPlayerPed* player=GetPlayerInVehicle();
+        if(!player||!IsSupportedVehicle(player->m_pVehicle)) { g_pressedButton=-1; return; }
+        const float sw=(float)RsGlobal.maximumWidth,sh=(float)RsGlobal.maximumHeight;
+        if(sw<=0||sh<=0) return;
+        LoadLayout(sw,sh);
+        const float tx=(float)x,ty=(float)y;
+        const auto now=std::chrono::steady_clock::now();
+        if(actionType==0) {
+            g_pressedButton=-1; g_dragging=false; g_pressStarted=now;
+            if(g_editMode&&tx>=10&&tx<=110&&ty>=35&&ty<=70) {
+                SetDefaultLayout(sw,sh); SaveLayout(sh); Log("configuracion: restablecida"); return;
+            }
+            for(int i=0;i<kButtonCount;++i) if(Hit(tx,ty,g_buttons[i].x,g_buttons[i].y,g_buttons[i].size)) {
+                g_pressedButton=i; g_dragOffsetX=tx-g_buttons[i].x; g_dragOffsetY=ty-g_buttons[i].y; break;
+            }
+            return;
         }
-        CPlayerPed* player = GetPlayerInVehicle();
-        if (!player) return;
-
-        const float sw = static_cast<float>(RsGlobal.maximumWidth);
-        const float sh = static_cast<float>(RsGlobal.maximumHeight);
-        if (sw <= 0.0f || sh <= 0.0f) return;
-
-        const float scale = sh / 448.0f;
-        const float size = kButtonSize * scale;
-        const float gap = kGap * scale;
-        const float totalWidth = (size * 4.0f) + (gap * 3.0f);
-        const float x1 = (sw - totalWidth) * 0.5f;
-        const float x2 = x1 + size + gap;
-        const float x3 = x2 + size + gap;
-        const float x4 = x3 + size + gap;
-        const float top = sh - (kBottomMargin * scale) - size;
-
-        const float tx = static_cast<float>(x);
-        const float ty = static_cast<float>(y);
-        if (Hit(tx, ty, x1, top, size)) SetMode(LightMode::Low);
-        else if (Hit(tx, ty, x2, top, size)) SetMode(LightMode::Off);
-        else if (Hit(tx, ty, x3, top, size)) SetMode(LightMode::High);
-        else if (Hit(tx, ty, x4, top, size)) SetMode(LightMode::Fog);
+        if(actionType==2&&g_pressedButton>=0) {
+            const long held=std::chrono::duration_cast<std::chrono::milliseconds>(now-g_pressStarted).count();
+            if(!g_editMode&&held>=500) { g_editMode=true; g_dragging=true; Log("edicion: iniciada boton=%d",g_pressedButton); }
+            if(g_editMode&&g_dragging) {
+                ButtonLayout& b=g_buttons[g_pressedButton];
+                b.x=std::max(0.0f,std::min(sw-b.size,tx-g_dragOffsetX));
+                b.y=std::max(0.0f,std::min(sh-b.size,ty-g_dragOffsetY));
+            }
+            return;
+        }
+        if(actionType==1) {
+            if(g_pressedButton>=0) {
+                const long held=std::chrono::duration_cast<std::chrono::milliseconds>(now-g_pressStarted).count();
+                if(!g_editMode&&held>=500) { g_editMode=true; Log("edicion: iniciada boton=%d",g_pressedButton); }
+                else if(g_editMode) SaveLayout(sh);
+                else {
+                    switch(g_pressedButton) {
+                        case 0:SetMode(LightMode::Low);break;
+                        case 1:SetMode(LightMode::Off);break;
+                        case 2:SetMode(LightMode::High);break;
+                        case 3:SetMode(LightMode::Fog);break;
+                        case 4:g_flashActive=true;g_flashUntil=now+std::chrono::milliseconds(200);Log("saludo: destello iniciado duracion_ms=200 modo_anterior=%s",LightModeLabel(g_mode));break;
+                    }
+                }
+            }
+            g_pressedButton=-1;g_dragging=false;
+        }
     }
 }
 
 ON_MOD_LOAD() {
-    Log("==== VehicleLights 0.1.4: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
+    Log("==== VehicleLights 0.1.5: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
     PrepareTextureDirectory();
 
     Events::drawHudEvent += []() {
@@ -420,10 +521,11 @@ ON_MOD_LOAD() {
         }
 
         CPlayerPed* player = GetPlayerInVehicle();
-        if (!player) {
-            g_lastVehicle = nullptr;
-            return;
+        if (!player || !IsSupportedVehicle(player->m_pVehicle)) {
+            g_lastVehicle = nullptr; g_flashActive = false; return;
         }
+        const auto now=std::chrono::steady_clock::now();
+        if(g_flashActive&&now>=g_flashUntil) { g_flashActive=false; Log("saludo: modo anterior restaurado=%s",LightModeLabel(g_mode)); }
         CVehicle* current = player->m_pVehicle;
         if (current != g_lastVehicle) {
             g_lastVehicle = current;
@@ -436,6 +538,7 @@ ON_MOD_LOAD() {
         AddGroundBeams(current);
 
         if (logNow) {
+            Log("vehiculo: permitido=si tipo_auto=%d tipo_moto=%d",current->IsAutomobile()||current->IsMonsterTruck()||current->IsQuad(),current->IsBike());
             Log("  en carro: modo=%s override=%d lucesOn=%d", LightModeLabel(g_mode),
                 static_cast<int>(current->m_nOverrideLights), static_cast<int>(current->bLightsOn));
         }
