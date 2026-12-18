@@ -17,6 +17,11 @@ jobs:
         with:
           repository: AndroidModLoader/aml-psdk
           path: external/aml-psdk
+      - name: Checkout AML core headers
+        uses: actions/checkout@v5
+        with:
+          repository: AndroidModLoader/AndroidModLoader
+          path: external/aml-core
       - name: Locate Android NDK
         shell: bash
         run: |
