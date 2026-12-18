@@ -6,16 +6,25 @@
 #include <aml-psdk/game_sa/engine/Shadows.h>
 #include <aml-psdk/game_sa/engine/RsGlobal.h>
 #include <aml-psdk/game_sa/engine/Sprite2d.h>
+#include <aml-psdk/game_sa/utils/TextureUtils.h>
 #include <aml-psdk/gta_base/Rect.h>
 #include <aml-psdk/gta_base/RGBA.h>
 
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
+#include <cerrno>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
 
 #include "LightMode.h"
 
-MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.3, Jhonny)
+MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.4, Jhonny)
 
 namespace {
     // El log se escribe en varias carpetas a la vez; la que exista, queda.
@@ -79,20 +88,140 @@ namespace {
         return holder ? *holder : nullptr;
     }
 
+
+    enum class BeamTextureMode { Low = 0, High = 1, Fog = 2 };
+    struct BeamTextureState {
+        const char* fileName;
+        const char* label;
+        RwTexture* texture;
+        bool attempted;
+    };
+    BeamTextureState g_beamTextures[3] = {
+        {"haz_baja.png", "LOW", nullptr, false},
+        {"haz_alta.png", "HIGH", nullptr, false},
+        {"haz_niebla.png", "FOG", nullptr, false}
+    };
+    char g_textureDirectory[512] = {};
+    bool g_textureDirectoryReady = false;
+
+    bool EnsureDirectory(const char* path) {
+        if (!path || !*path) return false;
+        struct stat info {};
+        if (stat(path, &info) == 0) return S_ISDIR(info.st_mode);
+        if (mkdir(path, 0775) == 0) return true;
+        return errno == EEXIST && stat(path, &info) == 0 && S_ISDIR(info.st_mode);
+    }
+
+    void PrepareTextureDirectory() {
+        if (g_textureDirectoryReady) return;
+        g_textureDirectoryReady = true;
+        const char* config = (aml != nullptr) ? aml->GetConfigPath() : nullptr;
+        if (!config || !*config) {
+            Log("texturas: ERROR GetConfigPath() no disponible; se usara textura original");
+            return;
+        }
+        char root[512];
+        std::snprintf(root, sizeof(root), "%s%sVehicleLights",
+            config, (config[std::strlen(config) - 1] == '/') ? "" : "/");
+        if (!EnsureDirectory(root)) {
+            Log("texturas: ERROR creando/verificando carpeta %s (errno=%d)", root, errno);
+            return;
+        }
+        std::snprintf(g_textureDirectory, sizeof(g_textureDirectory), "%s/textures", root);
+        struct stat st {};
+        const bool existed = (stat(g_textureDirectory, &st) == 0 && S_ISDIR(st.st_mode));
+        if (!EnsureDirectory(g_textureDirectory)) {
+            Log("texturas: ERROR creando/verificando carpeta %s (errno=%d)", g_textureDirectory, errno);
+            g_textureDirectory[0] = '\0';
+            return;
+        }
+        Log("texturas: carpeta final=%s estado=%s", g_textureDirectory, existed ? "ya_existia" : "creada");
+        char readme[600];
+        std::snprintf(readme, sizeof(readme), "%s/LEEME.txt", root);
+        FILE* f = std::fopen(readme, "w");
+        if (f) {
+            std::fprintf(f,
+                "Vehicle Lights v0.1.4 - texturas PNG RGBA, 256x256 o 512x512.\n"
+                "Coloca un solo haz centrado en cada archivo:\n"
+                "haz_baja.png = LOW\n"
+                "haz_alta.png = HIGH\n"
+                "haz_niebla.png = FOG\n"
+                "OFF no utiliza textura.\n");
+            std::fclose(f);
+            Log("texturas: LEEME escrito en %s", readme);
+        } else {
+            Log("texturas: no se pudo escribir LEEME en %s (errno=%d)", readme, errno);
+        }
+    }
+
+    RwTexture* GetModeBeamTexture(BeamTextureMode mode) {
+        BeamTextureState& state = g_beamTextures[static_cast<int>(mode)];
+        if (state.attempted) return state.texture ? state.texture : GetHeadlightTexture();
+        state.attempted = true;
+        PrepareTextureDirectory();
+        if (!g_textureDirectory[0]) {
+            Log("PNG %s: ruta no disponible; usando textura original", state.fileName);
+            return GetHeadlightTexture();
+        }
+        char path[640];
+        std::snprintf(path, sizeof(path), "%s/%s", g_textureDirectory, state.fileName);
+        int width = 0, height = 0, sourceChannels = 0;
+        stbi_uc* pixels = stbi_load(path, &width, &height, &sourceChannels, 4);
+        if (!pixels) {
+            Log("PNG %s: encontrado=no/decode=fallo motivo=%s; usando textura original",
+                state.fileName, stbi_failure_reason() ? stbi_failure_reason() : "desconocido");
+            return GetHeadlightTexture();
+        }
+        const bool validDimensions = (width == 256 || width == 512) && (height == 256 || height == 512);
+        if (!validDimensions) {
+            Log("PNG %s: encontrado=si dimensiones=%dx%d canales_origen=%d; invalido (se exige 256x256 o 512x512); usando textura original",
+                state.fileName, width, height, sourceChannels);
+            stbi_image_free(pixels);
+            return GetHeadlightTexture();
+        }
+        RwImage* image = RwImageCreate(width, height, 32);
+        if (!image || !RwImageAllocatePixels(image) || !image->cpPixels || image->stride < width * 4) {
+            Log("PNG %s: dimensiones=%dx%d; RwImageCreate/AllocatePixels fallo; usando textura original",
+                state.fileName, width, height);
+            if (image) RwImageDestroy(image);
+            stbi_image_free(pixels);
+            return GetHeadlightTexture();
+        }
+        // stb_image entrega RGBA; ese mismo orden se escribe en RwImage.
+        for (int y = 0; y < height; ++y)
+            std::memcpy(image->cpPixels + y * image->stride, pixels + y * width * 4, width * 4);
+        stbi_image_free(pixels);
+        state.texture = TextureUtils::CreateFromImage(image, state.fileName, rwFILTERLINEAR);
+        RwImageDestroy(image);
+        if (!state.texture || !state.texture->raster) {
+            Log("PNG %s: encontrado=si dimensiones=%dx%d; creacion RwRaster/RwTexture=fallo; raster_format=no_disponible; orden_canales_escrito=RGBA; usando textura original",
+                state.fileName, width, height);
+            if (state.texture) { RwTextureDestroy(state.texture); state.texture = nullptr; }
+            return GetHeadlightTexture();
+        }
+        const int rasterFormat = RwRasterGetFormat(state.texture->raster);
+        Log("PNG %s: encontrado=si dimensiones=%dx%d canales_origen=%d; textura=personalizada; raster_format=0x%X; orden_canales_escrito=RGBA",
+            state.fileName, width, height, sourceChannels, rasterFormat);
+        return state.texture;
+    }
+
     // Haz con textura proyectado sobre la pista, uno por faro.
     void AddGroundBeams(CVehicle* vehicle) {
         if (!vehicle || !vehicle->GetMatrix()) return;
-        if (g_mode != LightMode::High && g_mode != LightMode::Fog) return;
-
-        RwTexture* tex = GetHeadlightTexture();
-        if (!tex) return;
+        if (g_mode == LightMode::Off) return;
 
         const bool high = (g_mode == LightMode::High);
-        const float halfLen = high ? kHighHalfLength : kFogHalfLength;
-        const float halfWid = high ? kHighHalfWidth : kFogHalfWidth;
-        const unsigned char r = high ? kHighR : kFogR;
-        const unsigned char g = high ? kHighG : kFogG;
-        const unsigned char b = high ? kHighB : kFogB;
+        const bool fogMode = (g_mode == LightMode::Fog);
+        const BeamTextureMode textureMode = high ? BeamTextureMode::High :
+            (fogMode ? BeamTextureMode::Fog : BeamTextureMode::Low);
+        RwTexture* tex = GetModeBeamTexture(textureMode);
+        if (!tex) return;
+
+        const float halfLen = high ? kHighHalfLength : (fogMode ? kFogHalfLength : 5.5f);
+        const float halfWid = high ? kHighHalfWidth : (fogMode ? kFogHalfWidth : 1.5f);
+        const unsigned char r = high ? kHighR : (fogMode ? kFogR : 110);
+        const unsigned char g = high ? kHighG : (fogMode ? kFogG : 115);
+        const unsigned char b = high ? kHighB : (fogMode ? kFogB : 140);
 
         const CVector position = vehicle->GetPosition();
         const CVector right = vehicle->GetRight();
@@ -107,7 +236,10 @@ namespace {
         fx /= fl; fy /= fl; rx /= rl; ry /= rl;
 
         const float lateral = 0.42f;
-        for (int side = -1; side <= 1; side += 2) {
+        const bool singleLamp = vehicle->IsBike() || vehicle->IsBMX();
+        const int firstSide = singleLamp ? 0 : -1;
+        const int lastSide = singleLamp ? 0 : 1;
+        for (int side = firstSide; side <= lastSide; side += 2) {
             CVector center;
             center.x = position.x + rx * (lateral * side) + fx * (kBeamStart + halfLen);
             center.y = position.y + ry * (lateral * side) + fy * (kBeamStart + halfLen);
@@ -259,7 +391,8 @@ namespace {
 }
 
 ON_MOD_LOAD() {
-    Log("==== VehicleLights 0.1.3: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
+    Log("==== VehicleLights 0.1.4: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
+    PrepareTextureDirectory();
 
     Events::drawHudEvent += []() {
         ++g_hudCalls;
