@@ -26,6 +26,7 @@
 
 #include "LightMode.h"
 #include "Settings.h"
+#include "Glare.h"
 
 #define VL_VERSION "0.3.0"
 
@@ -409,7 +410,7 @@ namespace {
             std::chrono::steady_clock::now() - g_modeChangeTime).count();
         const float fade = (g_flashActive || g_cfg.fadeMs < 1.0f) ? 1.0f :
             std::min(1.0f, 0.25f + 0.75f * static_cast<float>(sinceChange) / g_cfg.fadeMs);
-        const float gain = fade * ms.brightness * g_cfg.globalBrightness;
+        const float gain = fade * ms.brightness * g_cfg.globalBrightness * vl::glare::BeamMult();
         const unsigned char r = ToByte(ms.color[0] * gain);
         const unsigned char g = ToByte(ms.color[1] * gain);
         const unsigned char b = ToByte(ms.color[2] * gain);
@@ -483,7 +484,7 @@ namespace {
         if (!g_flashActive && g_mode == LightMode::Off) return;
         const LightMode lightMode = g_flashActive ? LightMode::High : g_mode;
         const vl::ModeSettings& ms = g_cfg.mode[ModeIndex(lightMode)];
-        const float intensity = ms.spotIntensity;
+        const float intensity = ms.spotIntensity * vl::glare::SpotMult();
         if (intensity <= 0.001f) return;
         const float range = ms.spotRange;
 
@@ -663,6 +664,7 @@ namespace {
 
     void PerformButton(int index, std::chrono::steady_clock::time_point now) {
         g_modeChangeTime = now;
+        { const int lvl = vl::glare::OnButton(index, g_mode); if (lvl >= 0) Log("nivel de intensidad -> %d", lvl); }
         switch(index) {
             case 0:SetMode(LightMode::Low);break;
             case 1:SetMode(LightMode::Off);break;
@@ -792,6 +794,7 @@ ON_MOD_LOAD() {
         ApplyMode(current);
         AddAuxiliaryHeadlights(current);
         AddGroundBeams(current);
+        vl::glare::Process(current, g_mode, g_flashActive, g_settingsPath, g_cfg.spotSide, g_cfg.spotForward, g_cfg.spotHeight);
 
         if (logNow) {
             Log("vehiculo: permitido=si tipo_auto=%d tipo_moto=%d",current->IsAutomobile()||current->IsMonsterTruck()||current->IsQuad(),current->IsBike());
