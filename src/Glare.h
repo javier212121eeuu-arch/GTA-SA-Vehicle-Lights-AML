@@ -91,6 +91,7 @@ inline bool Apply(Config& c, const char* key, const char* val) {
     }
     static const char* const levels[3] = {"normal", "media", "intensa"};
     for (int i = 0; i < 3; ++i) {
+        char k[48];
         std::snprintf(k, sizeof(k), "nivel_%s_haz", levels[i]);
         if (!std::strcmp(key, k)) { c.level[i].beam = Clamp(f, 0.0f, 4.0f); return true; }
         std::snprintf(k, sizeof(k), "nivel_%s_foco", levels[i]);
