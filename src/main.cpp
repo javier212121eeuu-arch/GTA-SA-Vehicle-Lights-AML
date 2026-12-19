@@ -26,7 +26,7 @@
 
 #include "LightMode.h"
 
-MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.6, Jhonny)
+MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.7, Jhonny)
 
 namespace {
     // El log se escribe en varias carpetas a la vez; la que exista, queda.
@@ -203,7 +203,7 @@ namespace {
         FILE* f = std::fopen(readme, "w");
         if (f) {
             std::fprintf(f,
-                "Vehicle Lights v0.1.6 - texturas PNG RGBA, 256x256 o 512x512.\n"
+                "Vehicle Lights v0.1.7 - texturas PNG RGBA, 256x256 o 512x512.\n"
                 "Coloca un solo haz centrado en cada archivo:\n"
                 "haz_carro_baja.png / haz_moto_baja.png = LOW\n"
                 "haz_carro_alta.png / haz_moto_alta.png = HIGH\n"
@@ -481,6 +481,11 @@ namespace {
         const float sw=(float)RsGlobal.maximumWidth,sh=(float)RsGlobal.maximumHeight;
         if(sw<=0||sh<=0) return;
         LoadLayout(sw,sh);
+        static bool layoutLogged=false;
+        if(!layoutLogged) {
+            layoutLogged=true;
+            Log("pantalla: %.0fx%.0f boton0 x=%.0f y=%.0f tam=%.0f boton4 x=%.0f",sw,sh,g_buttons[0].x,g_buttons[0].y,g_buttons[0].size,g_buttons[4].x);
+        }
         const CRGBA colors[kButtonCount]={CRGBA(20,220,75,235),CRGBA(205,210,215,235),CRGBA(20,145,245,235),CRGBA(35,190,210,235),CRGBA(245,180,35,235)};
         for(int i=0;i<kButtonCount;++i)
             DrawButton(g_buttons[i].x,g_buttons[i].y,g_buttons[i].size,i,colors[i],
@@ -488,8 +493,57 @@ namespace {
         if(g_editMode) CSprite2d::DrawRect(CRect(10,70,110,35),CRGBA(245,180,35,235));
     }
 
+    // ---- Deteccion de toques que no depende de los codigos de accion ----
+    // Un toque nuevo = evento de un dedo despues de una pausa. Cuando el dedo deja de
+    // mandar eventos por 120 ms se considera soltado; si empezo y termino sobre el mismo
+    // boton, se ejecuta el boton.
+    constexpr int kMaxTracks = 10;
+    struct TrackState {
+        bool active = false;
+        int button = -1;
+        float x = 0.0f, y = 0.0f;
+        std::chrono::steady_clock::time_point last;
+    };
+    TrackState g_tracks[kMaxTracks];
+    std::chrono::steady_clock::time_point g_lastActionTime;
+    unsigned g_touchLogged = 0;
+
+    void PerformButton(int index, std::chrono::steady_clock::time_point now) {
+        g_lastActionTime = now;
+        switch(index) {
+            case 0:SetMode(LightMode::Low);break;
+            case 1:SetMode(LightMode::Off);break;
+            case 2:SetMode(LightMode::High);break;
+            case 3:SetMode(LightMode::Fog);break;
+            case 4:g_flashActive=true;g_flashUntil=now+std::chrono::milliseconds(200);Log("saludo: destello iniciado duracion_ms=200 modo_anterior=%s",LightModeLabel(g_mode));break;
+            default:break;
+        }
+    }
+
+    void ClearTracks() {
+        for(int t=0;t<kMaxTracks;++t) g_tracks[t].active=false;
+    }
+
+    void ProcessTouchTaps(std::chrono::steady_clock::time_point now) {
+        for(int t=0;t<kMaxTracks;++t) {
+            TrackState& ts=g_tracks[t];
+            if(!ts.active) continue;
+            const long quiet=std::chrono::duration_cast<std::chrono::milliseconds>(now-ts.last).count();
+            if(quiet<120) continue;
+            ts.active=false;
+            if(ts.button<0||g_editMode) continue;
+            const ButtonLayout& b=g_buttons[ts.button];
+            if(!Hit(ts.x,ts.y,b.x-10.0f,b.y-10.0f,b.size+20.0f)) continue;
+            const long sinceAction=std::chrono::duration_cast<std::chrono::milliseconds>(now-g_lastActionTime).count();
+            if(sinceAction<400) continue;
+            Log("toque: boton=%d detectado por pausa (dedo=%d)",ts.button,t);
+            PerformButton(ts.button,now);
+        }
+    }
+
     void HandleTouch(int actionType,int trackNum,int x,int y) {
-        (void)trackNum; ++g_touchCalls;
+        ++g_touchCalls;
+        if(g_touchLogged<60) { ++g_touchLogged; Log("toque: tipo=%d dedo=%d x=%d y=%d",actionType,trackNum,x,y); }
         CPlayerPed* player=GetPlayerInVehicle();
         if(!player||!IsSupportedVehicle(player->m_pVehicle)) { g_pressedButton=-1; return; }
         const float sw=(float)RsGlobal.maximumWidth,sh=(float)RsGlobal.maximumHeight;
@@ -497,6 +551,17 @@ namespace {
         LoadLayout(sw,sh);
         const float tx=(float)x,ty=(float)y;
         const auto now=std::chrono::steady_clock::now();
+        {
+            const int t=(trackNum>=0&&trackNum<kMaxTracks)?trackNum:0;
+            TrackState& ts=g_tracks[t];
+            const bool fresh=!ts.active||std::chrono::duration_cast<std::chrono::milliseconds>(now-ts.last).count()>250;
+            if(fresh) {
+                ts.active=true; ts.button=-1;
+                for(int i=0;i<kButtonCount;++i) if(Hit(tx,ty,g_buttons[i].x,g_buttons[i].y,g_buttons[i].size)) { ts.button=i; break; }
+                if(ts.button>=0) Log("toque: nuevo toque sobre boton=%d (x=%d y=%d)",ts.button,x,y);
+            }
+            ts.x=tx; ts.y=ty; ts.last=now;
+        }
         if(actionType==0) {
             g_pressedButton=-1; g_dragging=false; g_pressStarted=now;
             if(g_editMode&&tx>=10&&tx<=110&&ty>=35&&ty<=70) {
@@ -534,13 +599,7 @@ namespace {
                     SaveLayout(sh);
                 }
                 else {
-                    switch(g_pressedButton) {
-                        case 0:SetMode(LightMode::Low);break;
-                        case 1:SetMode(LightMode::Off);break;
-                        case 2:SetMode(LightMode::High);break;
-                        case 3:SetMode(LightMode::Fog);break;
-                        case 4:g_flashActive=true;g_flashUntil=now+std::chrono::milliseconds(200);Log("saludo: destello iniciado duracion_ms=200 modo_anterior=%s",LightModeLabel(g_mode));break;
-                    }
+                    PerformButton(g_pressedButton,now);
                 }
             }
             g_pressedButton=-1;g_dragging=false;
@@ -549,7 +608,7 @@ namespace {
 }
 
 ON_MOD_LOAD() {
-    Log("==== VehicleLights 0.1.6: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
+    Log("==== VehicleLights 0.1.7: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
     PrepareTextureDirectory();
 
     Events::drawHudEvent += []() {
@@ -579,10 +638,11 @@ ON_MOD_LOAD() {
 
         CPlayerPed* player = GetPlayerInVehicle();
         if (!player || !IsSupportedVehicle(player->m_pVehicle)) {
-            g_lastVehicle = nullptr; g_flashActive = false; return;
+            g_lastVehicle = nullptr; g_flashActive = false; ClearTracks(); return;
         }
         const auto now=std::chrono::steady_clock::now();
         if(g_flashActive&&now>=g_flashUntil) { g_flashActive=false; Log("saludo: modo anterior restaurado=%s",LightModeLabel(g_mode)); }
+        ProcessTouchTaps(now);
         CVehicle* current = player->m_pVehicle;
         if (current != g_lastVehicle) {
             g_lastVehicle = current;
