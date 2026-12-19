@@ -25,10 +25,11 @@
 #include "stb_image.h"
 
 #include "LightMode.h"
+#include "Settings.h"
 
-#define VL_VERSION "0.2.0"
+#define VL_VERSION "0.3.0"
 
-MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.2.0, Jhonny)
+MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.3.0, Jhonny)
 
 namespace {
     // El log se escribe en varias carpetas a la vez; la que exista, queda.
@@ -77,24 +78,72 @@ namespace {
     const char* g_buttonFiles[kButtonCount] = {"boton_bajas.png","boton_apagado.png","boton_altas.png","boton_niebla.png","boton_amplia.png","boton_saludo.png"};
     const char* g_buttonLabels[kButtonCount] = {"LOW","OFF","HIGH","FOG","AMPLIA","SALUDO"};
 
-    constexpr float kButtonSize = 43.0f;
-    constexpr float kGap = 7.0f;
-    constexpr float kBottomMargin = 10.0f;
+    // ---- Ajustes editables (archivo ajustes.ini, se recarga solo al guardarlo) ----
+    vl::Settings g_cfg;
+    char g_settingsPath[640] = {};
+    long long g_settingsStamp = -1;
 
-    // ---- Ajustes del haz proyectado en el piso (puedes cambiar estos números) ----
-    constexpr float kBeamFlip = 1.0f;        // pon -1.0f si el haz sale hacia atrás
-    constexpr float kBeamStart = 1.7f;       // dónde empieza el haz, delante del centro del carro
-    constexpr float kHighHalfLength = 9.0f;  // HIGH: largo (mitad)
-    constexpr float kHighHalfWidth = 2.2f;   // HIGH: ancho (mitad)
-    constexpr float kFogHalfLength = 5.0f;   // FOG: más corto
-    constexpr float kFogHalfWidth = 3.2f;   // FOG: más ancho
-    constexpr float kWideHalfLength = 6.5f;  // AMPLIA: largo medio, muy ancho
-    constexpr float kWideHalfWidth = 4.2f;   // AMPLIA: ancho (mitad)
-    constexpr float kReflectionStrength = 0.35f; // intensidad del reflejo_suelo (0..1)
-    constexpr unsigned char kLowR = 95, kLowG = 92, kLowB = 82;        // color/brillo LOW (blanco calido)
-    constexpr unsigned char kHighR = 120, kHighG = 117, kHighB = 106;  // color/brillo HIGH
-    constexpr unsigned char kWideR = 105, kWideG = 102, kWideB = 92;   // color/brillo AMPLIA (blanco calido)
-    constexpr unsigned char kFogR = 110, kFogG = 92, kFogB = 55;       // color/brillo FOG (amarillo suave)
+    long long SettingsStamp() {
+        struct stat st {};
+        if (!g_settingsPath[0] || stat(g_settingsPath, &st) != 0) return -1;
+        return static_cast<long long>(st.st_mtime) * 1000003LL + static_cast<long long>(st.st_size);
+    }
+
+    void LoadSettings(const char* why) {
+        vl::Settings fresh;
+        int applied = 0, ignored = 0;
+        if (vl::Load(g_settingsPath, fresh, &applied, &ignored)) {
+            g_cfg = fresh;
+            Log("ajustes (%s): %d valores aplicados, %d lineas ignoradas; archivo=%s",
+                why, applied, ignored, g_settingsPath);
+        } else {
+            Log("ajustes (%s): no se pudo leer %s; se usan los valores originales", why, g_settingsPath);
+        }
+        g_settingsStamp = SettingsStamp();
+    }
+
+    // Crea ajustes.ini si no existe y lo carga.
+    void InitSettings() {
+        if (!g_settingsPath[0]) return;
+        struct stat st {};
+        if (stat(g_settingsPath, &st) != 0) {
+            if (vl::WriteDefault(g_settingsPath, vl::Settings())) {
+                Log("ajustes: archivo creado con valores originales en %s", g_settingsPath);
+            } else {
+                static bool failedLogged = false;
+                if (!failedLogged) {
+                    failedLogged = true;
+                    Log("ajustes: no se pudo crear %s (errno=%d)", g_settingsPath, errno);
+                }
+                return;
+            }
+        }
+        LoadSettings("inicio");
+    }
+
+    // Se llama cada cierto tiempo: si guardaste el archivo, aplica los cambios sin reiniciar.
+    void ReloadSettingsIfChanged() {
+        if (!g_settingsPath[0]) return;
+        const long long stamp = SettingsStamp();
+        if (stamp == -1) {
+            g_cfg = vl::Settings();
+            InitSettings();
+            return;
+        }
+        if (stamp != g_settingsStamp) LoadSettings("recarga");
+    }
+
+    unsigned char ToByte(float v) {
+        return static_cast<unsigned char>(std::max(0.0f, std::min(255.0f, v)));
+    }
+
+    // 0 baja, 1 alta, 2 niebla, 3 amplia (el mismo orden de los PNG de haces).
+    int ModeIndex(LightMode mode) {
+        if (mode == LightMode::High) return 1;
+        if (mode == LightMode::Fog) return 2;
+        if (mode == LightMode::Wide) return 3;
+        return 0;
+    }
 
     CPlayerPed* GetPlayerInVehicle() {
         CPlayerPed* player = FindPlayerPed(-1);
@@ -210,12 +259,24 @@ namespace {
         }
         Log("texturas: carpeta final=%s estado=%s", g_textureDirectory, existed ? "ya_existia" : "creada");
         std::snprintf(g_configPath,sizeof(g_configPath),"%s/config.ini",root);
+        std::snprintf(g_settingsPath, sizeof(g_settingsPath), "%s/ajustes.ini", root);
+        InitSettings();
         char readme[600];
         std::snprintf(readme, sizeof(readme), "%s/LEEME.txt", root);
         FILE* f = std::fopen(readme, "w");
         if (f) {
             std::fprintf(f,
-                "Vehicle Lights v" VL_VERSION " - texturas PNG RGBA, 128x128, 256x256 o 512x512.\n"
+                "Vehicle Lights v" VL_VERSION "\n"
+                "\n"
+                "AJUSTES: abre ajustes.ini con cualquier editor de texto. Ahi cambias la posicion\n"
+                "exacta de los haces, el brillo y el destello. Al guardar se aplica solo en el juego.\n"
+                "Si lo borras, el mod crea uno nuevo con los valores originales.\n"
+                "\n"
+                "POSICION DE LOS BOTONES: manten presionado un boton medio segundo para editar;\n"
+                "arrastra para mover y toca para cambiar el tamano. Tambien puedes editar config.ini\n"
+                "(6 lineas, una por boton: x y tamano).\n"
+                "\n"
+                "TEXTURAS: PNG RGBA, 128x128, 256x256 o 512x512 (los iconos de botones 256 o 512).\n"
                 "Coloca un solo haz centrado en cada archivo:\n"
                 "haz_carro_baja.png / haz_moto_baja.png = LOW\n"
                 "haz_carro_alta.png / haz_moto_alta.png = HIGH\n"
@@ -319,28 +380,32 @@ namespace {
     }
 
     // Haz con textura proyectado sobre la pista, uno por faro.
+    // Todas las medidas salen de ajustes.ini (g_cfg).
     void AddGroundBeams(CVehicle* vehicle) {
         if (!vehicle || !vehicle->GetMatrix()) return;
         const LightMode drawMode = g_flashActive ? LightMode::High : g_mode;
         if (drawMode == LightMode::Off) return;
 
-        const bool high = (drawMode == LightMode::High);
-        const bool fogMode = (drawMode == LightMode::Fog);
-        const bool wideMode = (drawMode == LightMode::Wide);
-        const BeamTextureMode textureMode = high ? BeamTextureMode::High :
-            (fogMode ? BeamTextureMode::Fog : (wideMode ? BeamTextureMode::Wide : BeamTextureMode::Low));
-        RwTexture* tex = GetModeBeamTexture(textureMode, vehicle->IsBike());
+        const int modeIndex = ModeIndex(drawMode);
+        const vl::ModeSettings& ms = g_cfg.mode[modeIndex];
+        const BeamTextureMode textureMode = static_cast<BeamTextureMode>(modeIndex);
+        const bool bike = vehicle->IsBike();
+        RwTexture* tex = GetModeBeamTexture(textureMode, bike);
         if (!tex) return;
 
-        const float halfLen = high ? kHighHalfLength : (fogMode ? kFogHalfLength : (wideMode ? kWideHalfLength : 5.5f));
-        const float halfWid = high ? kHighHalfWidth : (fogMode ? kFogHalfWidth : (wideMode ? kWideHalfWidth : 1.5f));
-        // La luz aparece poco a poco (250 ms) al cambiar de modo.
-        const long sinceChange = std::chrono::duration_cast<std::chrono::milliseconds>(
+        const int vt = bike ? 1 : 0;
+        const float halfLen = ms.halfLength;
+        const float halfWid = ms.halfWidth;
+
+        // La luz aparece poco a poco al cambiar de modo (no en el destello del saludo).
+        const auto sinceChange = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - g_modeChangeTime).count();
-        const float fade = std::min(1.0f, 0.25f + 0.75f * static_cast<float>(sinceChange) / 250.0f);
-        const unsigned char r = static_cast<unsigned char>((high ? kHighR : (fogMode ? kFogR : (wideMode ? kWideR : kLowR))) * fade);
-        const unsigned char g = static_cast<unsigned char>((high ? kHighG : (fogMode ? kFogG : (wideMode ? kWideG : kLowG))) * fade);
-        const unsigned char b = static_cast<unsigned char>((high ? kHighB : (fogMode ? kFogB : (wideMode ? kWideB : kLowB))) * fade);
+        const float fade = (g_flashActive || g_cfg.fadeMs < 1.0f) ? 1.0f :
+            std::min(1.0f, 0.25f + 0.75f * static_cast<float>(sinceChange) / g_cfg.fadeMs);
+        const float gain = fade * ms.brightness * g_cfg.globalBrightness;
+        const unsigned char r = ToByte(ms.color[0] * gain);
+        const unsigned char g = ToByte(ms.color[1] * gain);
+        const unsigned char b = ToByte(ms.color[2] * gain);
 
         const CVector position = vehicle->GetPosition();
         const CVector right = vehicle->GetRight();
@@ -354,39 +419,45 @@ namespace {
         if (fl < 0.01f || rl < 0.01f) return;
         fx /= fl; fy /= fl; rx /= rl; ry /= rl;
 
-        const bool bike = vehicle->IsBike();
-        const float lateral = bike ? 0.25f : 0.60f;
+        const float flip = g_cfg.invertBeam ? -1.0f : 1.0f;
+        const float start = g_cfg.beamStart[vt];
+        const float spacing = g_cfg.beamSpacing[vt];
+        const float shift = g_cfg.beamShift[vt];
         const float lampWid = bike ? halfWid : halfWid * 0.8f;
         const int firstSide = -1;
         const int lastSide = 1;
         for (int side = firstSide; side <= lastSide; side += 2) {
+            const float sideOffset = spacing * static_cast<float>(side) + shift;
             CVector center;
-            center.x = position.x + rx * (lateral * side) + fx * (kBeamStart + halfLen);
-            center.y = position.y + ry * (lateral * side) + fy * (kBeamStart + halfLen);
-            center.z = position.z;
+            center.x = position.x + rx * sideOffset + fx * (start + halfLen);
+            center.y = position.y + ry * sideOffset + fy * (start + halfLen);
+            center.z = position.z + g_cfg.beamZ;
 
             const int id = 0x4C4900 + (side > 0 ? 2 : 1);
             CShadows::StoreCarLightShadow(vehicle, id, tex, &center,
-                fx * halfLen * kBeamFlip, fy * halfLen * kBeamFlip,
+                fx * halfLen * flip, fy * halfLen * flip,
                 rx * lampWid, ry * lampWid, r, g, b, 7.0f);
         }
 
         // Reflejo alargado sobre el pavimento (reflejo_suelo.png), uno por faro.
-        if (RwTexture* reflexTex = GetEffectTexture(kTexReflection)) {
-            const float rHalfLen = halfLen * 1.1f;
-            const float rHalfWid = lampWid * 0.35f;
-            const unsigned char rr = static_cast<unsigned char>(r * kReflectionStrength);
-            const unsigned char rg = static_cast<unsigned char>(g * kReflectionStrength);
-            const unsigned char rb = static_cast<unsigned char>(b * kReflectionStrength);
-            for (int side = firstSide; side <= lastSide; side += 2) {
-                CVector center;
-                center.x = position.x + rx * (lateral * side) + fx * (kBeamStart + rHalfLen * 0.9f);
-                center.y = position.y + ry * (lateral * side) + fy * (kBeamStart + rHalfLen * 0.9f);
-                center.z = position.z;
-                const int id = 0x4C4900 + (side > 0 ? 4 : 3);
-                CShadows::StoreCarLightShadow(vehicle, id, reflexTex, &center,
-                    fx * rHalfLen * kBeamFlip, fy * rHalfLen * kBeamFlip,
-                    rx * rHalfWid, ry * rHalfWid, rr, rg, rb, 7.0f);
+        if (g_cfg.reflectionStrength > 0.001f) {
+            if (RwTexture* reflexTex = GetEffectTexture(kTexReflection)) {
+                const float rHalfLen = halfLen * 1.1f;
+                const float rHalfWid = lampWid * 0.35f;
+                const unsigned char rr = ToByte(r * g_cfg.reflectionStrength);
+                const unsigned char rg = ToByte(g * g_cfg.reflectionStrength);
+                const unsigned char rb = ToByte(b * g_cfg.reflectionStrength);
+                for (int side = firstSide; side <= lastSide; side += 2) {
+                    const float sideOffset = spacing * static_cast<float>(side) + shift;
+                    CVector center;
+                    center.x = position.x + rx * sideOffset + fx * (start + rHalfLen * 0.9f);
+                    center.y = position.y + ry * sideOffset + fy * (start + rHalfLen * 0.9f);
+                    center.z = position.z + g_cfg.beamZ;
+                    const int id = 0x4C4900 + (side > 0 ? 4 : 3);
+                    CShadows::StoreCarLightShadow(vehicle, id, reflexTex, &center,
+                        fx * rHalfLen * flip, fy * rHalfLen * flip,
+                        rx * rHalfWid, ry * rHalfWid, rr, rg, rb, 7.0f);
+                }
             }
         }
 
@@ -397,20 +468,25 @@ namespace {
         }
     }
 
+    // Focos que iluminan el entorno. Son los que producen el destello/resplandor;
+    // se pueden apagar con focos_activos = 0 o bajar con *_foco_brillo en ajustes.ini.
     void AddAuxiliaryHeadlights(CVehicle* vehicle) {
+        if (!g_cfg.spotsEnabled) return;
         if (!vehicle || !vehicle->GetMatrix()) return;
-        if (!g_flashActive && g_mode != LightMode::Low && g_mode != LightMode::High && g_mode != LightMode::Fog && g_mode != LightMode::Wide) return;
+        if (!g_flashActive && g_mode == LightMode::Off) return;
         const LightMode lightMode = g_flashActive ? LightMode::High : g_mode;
+        const vl::ModeSettings& ms = g_cfg.mode[ModeIndex(lightMode)];
+        const float intensity = ms.spotIntensity;
+        if (intensity <= 0.001f) return;
+        const float range = ms.spotRange;
 
         const CVector position = vehicle->GetPosition();
         const CVector right = vehicle->GetRight();
         const CVector forward = vehicle->GetForward();
         const CVector up = vehicle->GetUp();
-        const float lateral = 0.42f;
-        const float forwardOffset = 1.55f;
-        const float height = 0.48f;
-        const float range = (lightMode == LightMode::High) ? 72.0f : (lightMode == LightMode::Fog ? 27.0f : (lightMode == LightMode::Wide ? 32.0f : 25.0f));
-        const float intensity = (lightMode == LightMode::High) ? 1.15f : (lightMode == LightMode::Fog ? 0.72f : (lightMode == LightMode::Wide ? 0.80f : 0.55f));
+        const float lateral = g_cfg.spotSide;
+        const float forwardOffset = g_cfg.spotForward;
+        const float height = g_cfg.spotHeight;
         const CVector direction = forward;
 
         const CVector leftLamp = position - right * lateral + forward * forwardOffset + up * height;
@@ -586,7 +662,13 @@ namespace {
             case 2:SetMode(LightMode::High);break;
             case 3:SetMode(LightMode::Fog);break;
             case 4:SetMode(LightMode::Wide);break;
-            case 5:g_flashActive=true;g_flashUntil=now+std::chrono::milliseconds(200);Log("saludo: destello iniciado duracion_ms=200 modo_anterior=%s",LightModeLabel(g_mode));break;
+            case 5:
+                if(g_cfg.flashMs>=1.0f) {
+                    g_flashActive=true;
+                    g_flashUntil=now+std::chrono::milliseconds(static_cast<long long>(g_cfg.flashMs));
+                    Log("saludo: destello iniciado duracion_ms=%d modo_anterior=%s",static_cast<int>(g_cfg.flashMs),LightModeLabel(g_mode));
+                }
+                break;
             default:break;
         }
     }
@@ -674,6 +756,7 @@ ON_MOD_LOAD() {
     Events::gameProcessEvent += []() {
         ++g_procCalls;
         if (g_procCalls == 1) Log("gameProcessEvent: primera llamada");
+        if (g_procCalls % 60 == 0) ReloadSettingsIfChanged();
 
         const bool logNow = (g_procCalls % 300 == 1);
         if (logNow) {
