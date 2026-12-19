@@ -26,7 +26,7 @@
 
 #include "LightMode.h"
 
-MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.8, Jhonny)
+MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.9, Jhonny)
 
 namespace {
     // El log se escribe en varias carpetas a la vez; la que exista, queda.
@@ -86,6 +86,7 @@ namespace {
     constexpr float kHighHalfWidth = 2.2f;   // HIGH: ancho (mitad)
     constexpr float kFogHalfLength = 5.0f;   // FOG: más corto
     constexpr float kFogHalfWidth = 3.2f;   // FOG: más ancho
+    constexpr float kReflectionStrength = 0.35f; // intensidad del reflejo_suelo (0..1)
     constexpr unsigned char kLowR = 95, kLowG = 92, kLowB = 82;        // color/brillo LOW (blanco calido)
     constexpr unsigned char kHighR = 120, kHighG = 117, kHighB = 106;  // color/brillo HIGH
     constexpr unsigned char kFogR = 110, kFogG = 92, kFogB = 55;       // color/brillo FOG (amarillo suave)
@@ -117,14 +118,16 @@ namespace {
         bool attempted;
     };
     // Indices 0-2 = carro (baja, alta, niebla); 3-5 = moto (baja, alta, niebla).
-    BeamTextureState g_beamTextures[6] = {
+    BeamTextureState g_beamTextures[7] = {
         {"haz_carro_baja.png", "LOW carro", nullptr, false},
         {"haz_carro_alta.png", "HIGH carro", nullptr, false},
         {"haz_carro_niebla.png", "FOG carro", nullptr, false},
         {"haz_moto_baja.png", "LOW moto", nullptr, false},
         {"haz_moto_alta.png", "HIGH moto", nullptr, false},
-        {"haz_moto_niebla.png", "FOG moto", nullptr, false}
+        {"haz_moto_niebla.png", "FOG moto", nullptr, false},
+        {"reflejo_suelo.png", "reflejo suelo", nullptr, false}
     };
+    constexpr int kTexReflection = 6;
     char g_textureDirectory[512] = {};
     char g_baseDirectory[512] = {};
     bool g_textureDirectoryReady = false;
@@ -205,11 +208,12 @@ namespace {
         FILE* f = std::fopen(readme, "w");
         if (f) {
             std::fprintf(f,
-                "Vehicle Lights v0.1.8 - texturas PNG RGBA, 256x256 o 512x512.\n"
+                "Vehicle Lights v0.1.9 - texturas PNG RGBA, 128x128, 256x256 o 512x512.\n"
                 "Coloca un solo haz centrado en cada archivo:\n"
                 "haz_carro_baja.png / haz_moto_baja.png = LOW\n"
                 "haz_carro_alta.png / haz_moto_alta.png = HIGH\n"
                 "haz_carro_niebla.png / haz_moto_niebla.png = FOG\n"
+                "reflejo_suelo.png = reflejo alargado sobre el pavimento (opcional)\n"
                 "OFF no utiliza textura.\n");
             std::fclose(f);
             Log("texturas: LEEME escrito en %s", readme);
@@ -243,29 +247,33 @@ namespace {
             }
     }
 
-    RwTexture* GetModeBeamTexture(BeamTextureMode mode, bool bike) {
-        BeamTextureState& state = g_beamTextures[static_cast<int>(mode) + (bike ? 3 : 0)];
-        if (state.attempted) return state.texture ? state.texture : GetHeadlightTexture();
+    // Carga (una sola vez) un PNG de efectos. Si falla, usa la textura de faros del juego
+    // (haces) o devuelve nullptr (efectos opcionales como el reflejo).
+    RwTexture* LoadEffectTexture(BeamTextureState& state, bool headlightFallback) {
+        auto fallback = [headlightFallback]() -> RwTexture* {
+            return headlightFallback ? GetHeadlightTexture() : nullptr;
+        };
+        if (state.attempted) return state.texture ? state.texture : fallback();
         state.attempted = true;
         PrepareTextureDirectory();
         char path[640];
         if (!FindTextureFile("efectos_luces_suelo", state.fileName, path, sizeof(path))) {
             Log("PNG %s: no encontrado en ninguna carpeta; usando textura original", state.fileName);
-            return GetHeadlightTexture();
+            return fallback();
         }
         int width = 0, height = 0, sourceChannels = 0;
         stbi_uc* pixels = stbi_load(path, &width, &height, &sourceChannels, 4);
         if (!pixels) {
             Log("PNG %s: encontrado=no/decode=fallo motivo=%s; usando textura original",
                 state.fileName, stbi_failure_reason() ? stbi_failure_reason() : "desconocido");
-            return GetHeadlightTexture();
+            return fallback();
         }
-        const bool validDimensions = (width == 256 || width == 512) && (height == 256 || height == 512);
+        const bool validDimensions = (width == 128 || width == 256 || width == 512) && (height == 128 || height == 256 || height == 512);
         if (!validDimensions) {
-            Log("PNG %s: encontrado=si dimensiones=%dx%d canales_origen=%d; invalido (se exige 256x256 o 512x512); usando textura original",
+            Log("PNG %s: encontrado=si dimensiones=%dx%d canales_origen=%d; invalido (se exige 128, 256 o 512 por lado); usando textura original",
                 state.fileName, width, height, sourceChannels);
             stbi_image_free(pixels);
-            return GetHeadlightTexture();
+            return fallback();
         }
         PrepareBeamPixels(pixels, width, height);
         RwImage* image = RwImageCreate(width, height, 32);
@@ -274,7 +282,7 @@ namespace {
                 state.fileName, width, height);
             if (image) RwImageDestroy(image);
             stbi_image_free(pixels);
-            return GetHeadlightTexture();
+            return fallback();
         }
         // stb_image entrega RGBA; ese mismo orden se escribe en RwImage.
         for (int y = 0; y < height; ++y)
@@ -286,12 +294,20 @@ namespace {
             Log("PNG %s: encontrado=si dimensiones=%dx%d; creacion RwRaster/RwTexture=fallo; raster_format=no_disponible; orden_canales_escrito=RGBA; usando textura original",
                 state.fileName, width, height);
             if (state.texture) { RwTextureDestroy(state.texture); state.texture = nullptr; }
-            return GetHeadlightTexture();
+            return fallback();
         }
         const int rasterFormat = RwRasterGetFormat(state.texture->raster);
         Log("PNG %s: encontrado=si dimensiones=%dx%d canales_origen=%d; textura=personalizada; raster_format=0x%X; orden_canales_escrito=RGBA",
             state.fileName, width, height, sourceChannels, rasterFormat);
         return state.texture;
+    }
+
+    RwTexture* GetModeBeamTexture(BeamTextureMode mode, bool bike) {
+        return LoadEffectTexture(g_beamTextures[static_cast<int>(mode) + (bike ? 3 : 0)], true);
+    }
+
+    RwTexture* GetEffectTexture(int index) {
+        return LoadEffectTexture(g_beamTextures[index], false);
     }
 
     // Haz con textura proyectado sobre la pista, uno por faro.
@@ -344,6 +360,25 @@ namespace {
             CShadows::StoreCarLightShadow(vehicle, id, tex, &center,
                 fx * halfLen * kBeamFlip, fy * halfLen * kBeamFlip,
                 rx * lampWid, ry * lampWid, r, g, b, 7.0f);
+        }
+
+        // Reflejo alargado sobre el pavimento (reflejo_suelo.png), uno por faro.
+        if (RwTexture* reflexTex = GetEffectTexture(kTexReflection)) {
+            const float rHalfLen = halfLen * 1.1f;
+            const float rHalfWid = lampWid * 0.35f;
+            const unsigned char rr = static_cast<unsigned char>(r * kReflectionStrength);
+            const unsigned char rg = static_cast<unsigned char>(g * kReflectionStrength);
+            const unsigned char rb = static_cast<unsigned char>(b * kReflectionStrength);
+            for (int side = firstSide; side <= lastSide; side += 2) {
+                CVector center;
+                center.x = position.x + rx * (lateral * side) + fx * (kBeamStart + rHalfLen * 0.9f);
+                center.y = position.y + ry * (lateral * side) + fy * (kBeamStart + rHalfLen * 0.9f);
+                center.z = position.z;
+                const int id = 0x4C4900 + (side > 0 ? 4 : 3);
+                CShadows::StoreCarLightShadow(vehicle, id, reflexTex, &center,
+                    fx * rHalfLen * kBeamFlip, fy * rHalfLen * kBeamFlip,
+                    rx * rHalfWid, ry * rHalfWid, rr, rg, rb, 7.0f);
+            }
         }
 
         static bool logged = false;
@@ -470,6 +505,7 @@ namespace {
             }
         }
         std::fclose(f); Log("configuracion: cargada=%d/%d archivo=%s",loaded,kButtonCount,g_configPath);
+        if(loaded<kButtonCount) Log("configuracion: formato no valido o incompleto (se esperan %d lineas 'x y tamano'); los botones faltantes usan la posicion por defecto",kButtonCount);
     }
 
     void SaveLayout(float sh) {
@@ -659,7 +695,7 @@ ON_MOD_LOAD() {
 
         if (logNow) {
             Log("vehiculo: permitido=si tipo_auto=%d tipo_moto=%d",current->IsAutomobile()||current->IsMonsterTruck()||current->IsQuad(),current->IsBike());
-            Log("  en carro: modo=%s override=%d lucesOn=%d", LightModeLabel(g_mode),
+            Log("  en %s: modo=%s override=%d lucesOn=%d", current->IsBike() ? "moto" : "carro", LightModeLabel(g_mode),
                 static_cast<int>(current->m_nOverrideLights), static_cast<int>(current->bLightsOn));
         }
     };
