@@ -26,7 +26,7 @@
 
 #include "LightMode.h"
 
-MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.5, Jhonny)
+MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.6, Jhonny)
 
 namespace {
     // El log se escribe en varias carpetas a la vez; la que exista, queda.
@@ -68,11 +68,11 @@ namespace {
     std::chrono::steady_clock::time_point g_flashUntil;
     bool g_flashActive = false;
     char g_configPath[640] = {};
-    RwTexture* g_buttonTextures[3] = {nullptr,nullptr,nullptr};
-    CSprite2d g_buttonSprites[3];
-    bool g_buttonTextureAttempted[3] = {false,false,false};
-    const char* g_buttonFiles[3] = {"boton_bajas.png","boton_apagado.png","boton_altas.png"};
-    const char* g_buttonLabels[3] = {"LOW","OFF","HIGH"};
+    RwTexture* g_buttonTextures[5] = {nullptr,nullptr,nullptr,nullptr,nullptr};
+    CSprite2d g_buttonSprites[5];
+    bool g_buttonTextureAttempted[5] = {false,false,false,false,false};
+    const char* g_buttonFiles[5] = {"boton_bajas.png","boton_apagado.png","boton_altas.png","boton_niebla.png","boton_saludo.png"};
+    const char* g_buttonLabels[5] = {"LOW","OFF","HIGH","FOG","SALUDO"};
 
     constexpr float kButtonSize = 43.0f;
     constexpr float kGap = 7.0f;
@@ -114,13 +114,40 @@ namespace {
         RwTexture* texture;
         bool attempted;
     };
-    BeamTextureState g_beamTextures[3] = {
-        {"haz_baja.png", "LOW", nullptr, false},
-        {"haz_alta.png", "HIGH", nullptr, false},
-        {"haz_niebla.png", "FOG", nullptr, false}
+    // Indices 0-2 = carro (baja, alta, niebla); 3-5 = moto (baja, alta, niebla).
+    BeamTextureState g_beamTextures[6] = {
+        {"haz_carro_baja.png", "LOW carro", nullptr, false},
+        {"haz_carro_alta.png", "HIGH carro", nullptr, false},
+        {"haz_carro_niebla.png", "FOG carro", nullptr, false},
+        {"haz_moto_baja.png", "LOW moto", nullptr, false},
+        {"haz_moto_alta.png", "HIGH moto", nullptr, false},
+        {"haz_moto_niebla.png", "FOG moto", nullptr, false}
     };
     char g_textureDirectory[512] = {};
+    char g_baseDirectory[512] = {};
     bool g_textureDirectoryReady = false;
+
+    bool FileExists(const char* path) {
+        struct stat info {};
+        return stat(path, &info) == 0 && S_ISREG(info.st_mode);
+    }
+
+    // Busca el PNG primero en la carpeta especial (iconos_botones o efectos_luces_suelo)
+    // y despues en configs/VehicleLights/textures. Devuelve true si lo encontro.
+    bool FindTextureFile(const char* specialFolder, const char* fileName, char* out, size_t outSize) {
+        if (g_baseDirectory[0]) {
+            std::snprintf(out, outSize, "%s/%s/%s", g_baseDirectory, specialFolder, fileName);
+            Log("texturas: buscando %s", out);
+            if (FileExists(out)) return true;
+        }
+        if (g_textureDirectory[0]) {
+            std::snprintf(out, outSize, "%s/%s", g_textureDirectory, fileName);
+            Log("texturas: buscando %s", out);
+            if (FileExists(out)) return true;
+        }
+        out[0] = '\0';
+        return false;
+    }
 
     bool EnsureDirectory(const char* path) {
         if (!path || !*path) return false;
@@ -137,6 +164,22 @@ namespace {
         if (!config || !*config) {
             Log("texturas: ERROR GetConfigPath() no disponible; se usara textura original");
             return;
+        }
+        // Carpeta base = la carpeta que contiene a "configs" (sin la barra final).
+        {
+            char tmp[512];
+            std::snprintf(tmp, sizeof(tmp), "%s", config);
+            size_t n = std::strlen(tmp);
+            while (n > 1 && tmp[n - 1] == '/') tmp[--n] = '\0';
+            char* slash = std::strrchr(tmp, '/');
+            if (slash && slash != tmp) *slash = '\0';
+            std::snprintf(g_baseDirectory, sizeof(g_baseDirectory), "%s", tmp);
+            const char* specials[] = {"iconos_botones", "efectos_luces_suelo"};
+            for (const char* name : specials) {
+                char dir[560];
+                std::snprintf(dir, sizeof(dir), "%s/%s", g_baseDirectory, name);
+                Log("texturas: carpeta %s estado=%s", dir, EnsureDirectory(dir) ? "lista" : "error");
+            }
         }
         char root[512];
         std::snprintf(root, sizeof(root), "%s%sVehicleLights",
@@ -160,11 +203,11 @@ namespace {
         FILE* f = std::fopen(readme, "w");
         if (f) {
             std::fprintf(f,
-                "Vehicle Lights v0.1.5 - texturas PNG RGBA, 256x256 o 512x512.\n"
+                "Vehicle Lights v0.1.6 - texturas PNG RGBA, 256x256 o 512x512.\n"
                 "Coloca un solo haz centrado en cada archivo:\n"
-                "haz_baja.png = LOW\n"
-                "haz_alta.png = HIGH\n"
-                "haz_niebla.png = FOG\n"
+                "haz_carro_baja.png / haz_moto_baja.png = LOW\n"
+                "haz_carro_alta.png / haz_moto_alta.png = HIGH\n"
+                "haz_carro_niebla.png / haz_moto_niebla.png = FOG\n"
                 "OFF no utiliza textura.\n");
             std::fclose(f);
             Log("texturas: LEEME escrito en %s", readme);
@@ -173,17 +216,16 @@ namespace {
         }
     }
 
-    RwTexture* GetModeBeamTexture(BeamTextureMode mode) {
-        BeamTextureState& state = g_beamTextures[static_cast<int>(mode)];
+    RwTexture* GetModeBeamTexture(BeamTextureMode mode, bool bike) {
+        BeamTextureState& state = g_beamTextures[static_cast<int>(mode) + (bike ? 3 : 0)];
         if (state.attempted) return state.texture ? state.texture : GetHeadlightTexture();
         state.attempted = true;
         PrepareTextureDirectory();
-        if (!g_textureDirectory[0]) {
-            Log("PNG %s: ruta no disponible; usando textura original", state.fileName);
+        char path[640];
+        if (!FindTextureFile("efectos_luces_suelo", state.fileName, path, sizeof(path))) {
+            Log("PNG %s: no encontrado en ninguna carpeta; usando textura original", state.fileName);
             return GetHeadlightTexture();
         }
-        char path[640];
-        std::snprintf(path, sizeof(path), "%s/%s", g_textureDirectory, state.fileName);
         int width = 0, height = 0, sourceChannels = 0;
         stbi_uc* pixels = stbi_load(path, &width, &height, &sourceChannels, 4);
         if (!pixels) {
@@ -234,7 +276,7 @@ namespace {
         const bool fogMode = (drawMode == LightMode::Fog);
         const BeamTextureMode textureMode = high ? BeamTextureMode::High :
             (fogMode ? BeamTextureMode::Fog : BeamTextureMode::Low);
-        RwTexture* tex = GetModeBeamTexture(textureMode);
+        RwTexture* tex = GetModeBeamTexture(textureMode, vehicle->IsBike());
         if (!tex) return;
 
         const float halfLen = high ? kHighHalfLength : (fogMode ? kFogHalfLength : 5.5f);
@@ -339,15 +381,14 @@ namespace {
 
 
     RwTexture* LoadButtonTexture(int index) {
-        if(index<0||index>=3) return nullptr;
+        if(index<0||index>=5) return nullptr;
         if(g_buttonTextureAttempted[index]) return g_buttonTextures[index];
         g_buttonTextureAttempted[index]=true;
         PrepareTextureDirectory();
         char path[640];
-        if(!g_textureDirectory[0]) {
-            Log("boton %s: ruta no disponible; respaldo_solido=si",g_buttonLabels[index]); return nullptr;
+        if(!FindTextureFile("iconos_botones",g_buttonFiles[index],path,sizeof(path))) {
+            Log("boton %s: archivo=%s no encontrado; respaldo_solido=si",g_buttonLabels[index],g_buttonFiles[index]); return nullptr;
         }
-        std::snprintf(path,sizeof(path),"%s/%s",g_textureDirectory,g_buttonFiles[index]);
         int w=0,h=0,c=0;
         stbi_uc* pixels=stbi_load(path,&w,&h,&c,4);
         if(!pixels) {
@@ -403,7 +444,7 @@ namespace {
         FILE* f=std::fopen(g_configPath,"w");
         if(!f) { Log("configuracion: error guardando errno=%d",errno); return; }
         const float scale=sh/448.0f;
-        for(int i=0;i<kButtonCount;++i) std::fprintf(f,"%.2f %.2f %.2f\\n",g_buttons[i].x/scale,g_buttons[i].y/scale,g_buttons[i].size/scale);
+        for(int i=0;i<kButtonCount;++i) std::fprintf(f,"%.2f %.2f %.2f\n",g_buttons[i].x/scale,g_buttons[i].y/scale,g_buttons[i].size/scale);
         std::fclose(f); Log("configuracion: guardada archivo=%s",g_configPath);
     }
 
@@ -416,7 +457,7 @@ namespace {
         const CRGBA fill=selected?color:CRGBA((unsigned char)(color.r*0.48f),(unsigned char)(color.g*0.48f),(unsigned char)(color.b*0.48f),210);
         CRect outer(x-2,y+size+2,x+size+2,y-2),inner(x,y+size,x+size,y);
         CSprite2d::DrawRect(outer,selected?CRGBA(255,235,80,255):border);
-        RwTexture* texture=index<3?LoadButtonTexture(index):nullptr;
+        RwTexture* texture=index<5?LoadButtonTexture(index):nullptr;
         if(texture) {
             g_buttonSprites[index].m_pTexture=texture;
             g_buttonSprites[index].Draw(x,y,size,size,CRGBA(255,255,255,selected?255:210));
@@ -508,7 +549,7 @@ namespace {
 }
 
 ON_MOD_LOAD() {
-    Log("==== VehicleLights 0.1.5: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
+    Log("==== VehicleLights 0.1.6: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
     PrepareTextureDirectory();
 
     Events::drawHudEvent += []() {
