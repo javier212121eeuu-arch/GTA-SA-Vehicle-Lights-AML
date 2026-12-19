@@ -193,11 +193,18 @@ namespace {
         return stat(path, &info) == 0 && S_ISREG(info.st_mode);
     }
 
-    // Busca el PNG primero en la carpeta especial (iconos_botones o efectos_luces_suelo)
-    // y despues en configs/VehicleLights/textures. Devuelve true si lo encontro.
+    // Busca el PNG primero en la carpeta especial (iconos_botones o efectos_luces_suelo),
+    // despues en skin/<carpeta especial> y por ultimo en configs/VehicleLights/textures.
+    // Devuelve true si lo encontro.
     bool FindTextureFile(const char* specialFolder, const char* fileName, char* out, size_t outSize) {
         if (g_baseDirectory[0]) {
             std::snprintf(out, outSize, "%s/%s/%s", g_baseDirectory, specialFolder, fileName);
+            Log("texturas: buscando %s", out);
+            if (FileExists(out)) return true;
+        }
+        // NUEVO: tambien busca en <base>/skin/<carpeta especial>/
+        if (g_baseDirectory[0]) {
+            std::snprintf(out, outSize, "%s/skin/%s/%s", g_baseDirectory, specialFolder, fileName);
             Log("texturas: buscando %s", out);
             if (FileExists(out)) return true;
         }
