@@ -26,7 +26,9 @@
 
 #include "LightMode.h"
 
-MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.9, Jhonny)
+#define VL_VERSION "0.2.0"
+
+MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.2.0, Jhonny)
 
 namespace {
     // El log se escribe en varias carpetas a la vez; la que exista, queda.
@@ -58,7 +60,7 @@ namespace {
     unsigned g_procCalls = 0;
     unsigned g_touchCalls = 0;
 
-    constexpr int kButtonCount = 5;
+    constexpr int kButtonCount = 6;
     struct ButtonLayout { float x, y, size; };
     ButtonLayout g_buttons[kButtonCount] = {};
     bool g_layoutLoaded = false, g_editMode = false, g_dragging = false;
@@ -69,11 +71,11 @@ namespace {
     bool g_flashActive = false;
     std::chrono::steady_clock::time_point g_modeChangeTime;
     char g_configPath[640] = {};
-    RwTexture* g_buttonTextures[5] = {nullptr,nullptr,nullptr,nullptr,nullptr};
-    CSprite2d g_buttonSprites[5];
-    bool g_buttonTextureAttempted[5] = {false,false,false,false,false};
-    const char* g_buttonFiles[5] = {"boton_bajas.png","boton_apagado.png","boton_altas.png","boton_niebla.png","boton_saludo.png"};
-    const char* g_buttonLabels[5] = {"LOW","OFF","HIGH","FOG","SALUDO"};
+    RwTexture* g_buttonTextures[kButtonCount] = {};
+    CSprite2d g_buttonSprites[kButtonCount];
+    bool g_buttonTextureAttempted[kButtonCount] = {};
+    const char* g_buttonFiles[kButtonCount] = {"boton_bajas.png","boton_apagado.png","boton_altas.png","boton_niebla.png","boton_amplia.png","boton_saludo.png"};
+    const char* g_buttonLabels[kButtonCount] = {"LOW","OFF","HIGH","FOG","AMPLIA","SALUDO"};
 
     constexpr float kButtonSize = 43.0f;
     constexpr float kGap = 7.0f;
@@ -86,9 +88,12 @@ namespace {
     constexpr float kHighHalfWidth = 2.2f;   // HIGH: ancho (mitad)
     constexpr float kFogHalfLength = 5.0f;   // FOG: más corto
     constexpr float kFogHalfWidth = 3.2f;   // FOG: más ancho
+    constexpr float kWideHalfLength = 6.5f;  // AMPLIA: largo medio, muy ancho
+    constexpr float kWideHalfWidth = 4.2f;   // AMPLIA: ancho (mitad)
     constexpr float kReflectionStrength = 0.35f; // intensidad del reflejo_suelo (0..1)
     constexpr unsigned char kLowR = 95, kLowG = 92, kLowB = 82;        // color/brillo LOW (blanco calido)
     constexpr unsigned char kHighR = 120, kHighG = 117, kHighB = 106;  // color/brillo HIGH
+    constexpr unsigned char kWideR = 105, kWideG = 102, kWideB = 92;   // color/brillo AMPLIA (blanco calido)
     constexpr unsigned char kFogR = 110, kFogG = 92, kFogB = 55;       // color/brillo FOG (amarillo suave)
 
     CPlayerPed* GetPlayerInVehicle() {
@@ -110,24 +115,26 @@ namespace {
     }
 
 
-    enum class BeamTextureMode { Low = 0, High = 1, Fog = 2 };
+    enum class BeamTextureMode { Low = 0, High = 1, Fog = 2, Wide = 3 };
     struct BeamTextureState {
         const char* fileName;
         const char* label;
         RwTexture* texture;
         bool attempted;
     };
-    // Indices 0-2 = carro (baja, alta, niebla); 3-5 = moto (baja, alta, niebla).
-    BeamTextureState g_beamTextures[7] = {
+    // Indices 0-3 = carro (baja, alta, niebla, amplia); 4-7 = moto; 8 = reflejo.
+    BeamTextureState g_beamTextures[9] = {
         {"haz_carro_baja.png", "LOW carro", nullptr, false},
         {"haz_carro_alta.png", "HIGH carro", nullptr, false},
         {"haz_carro_niebla.png", "FOG carro", nullptr, false},
+        {"haz_carro_amplia.png", "AMPLIA carro", nullptr, false},
         {"haz_moto_baja.png", "LOW moto", nullptr, false},
         {"haz_moto_alta.png", "HIGH moto", nullptr, false},
         {"haz_moto_niebla.png", "FOG moto", nullptr, false},
+        {"haz_moto_amplia.png", "AMPLIA moto", nullptr, false},
         {"reflejo_suelo.png", "reflejo suelo", nullptr, false}
     };
-    constexpr int kTexReflection = 6;
+    constexpr int kTexReflection = 8;
     char g_textureDirectory[512] = {};
     char g_baseDirectory[512] = {};
     bool g_textureDirectoryReady = false;
@@ -208,11 +215,12 @@ namespace {
         FILE* f = std::fopen(readme, "w");
         if (f) {
             std::fprintf(f,
-                "Vehicle Lights v0.1.9 - texturas PNG RGBA, 128x128, 256x256 o 512x512.\n"
+                "Vehicle Lights v" VL_VERSION " - texturas PNG RGBA, 128x128, 256x256 o 512x512.\n"
                 "Coloca un solo haz centrado en cada archivo:\n"
                 "haz_carro_baja.png / haz_moto_baja.png = LOW\n"
                 "haz_carro_alta.png / haz_moto_alta.png = HIGH\n"
                 "haz_carro_niebla.png / haz_moto_niebla.png = FOG\n"
+                "haz_carro_amplia.png / haz_moto_amplia.png = AMPLIA\n"
                 "reflejo_suelo.png = reflejo alargado sobre el pavimento (opcional)\n"
                 "OFF no utiliza textura.\n");
             std::fclose(f);
@@ -303,7 +311,7 @@ namespace {
     }
 
     RwTexture* GetModeBeamTexture(BeamTextureMode mode, bool bike) {
-        return LoadEffectTexture(g_beamTextures[static_cast<int>(mode) + (bike ? 3 : 0)], true);
+        return LoadEffectTexture(g_beamTextures[static_cast<int>(mode) + (bike ? 4 : 0)], true);
     }
 
     RwTexture* GetEffectTexture(int index) {
@@ -318,20 +326,21 @@ namespace {
 
         const bool high = (drawMode == LightMode::High);
         const bool fogMode = (drawMode == LightMode::Fog);
+        const bool wideMode = (drawMode == LightMode::Wide);
         const BeamTextureMode textureMode = high ? BeamTextureMode::High :
-            (fogMode ? BeamTextureMode::Fog : BeamTextureMode::Low);
+            (fogMode ? BeamTextureMode::Fog : (wideMode ? BeamTextureMode::Wide : BeamTextureMode::Low));
         RwTexture* tex = GetModeBeamTexture(textureMode, vehicle->IsBike());
         if (!tex) return;
 
-        const float halfLen = high ? kHighHalfLength : (fogMode ? kFogHalfLength : 5.5f);
-        const float halfWid = high ? kHighHalfWidth : (fogMode ? kFogHalfWidth : 1.5f);
+        const float halfLen = high ? kHighHalfLength : (fogMode ? kFogHalfLength : (wideMode ? kWideHalfLength : 5.5f));
+        const float halfWid = high ? kHighHalfWidth : (fogMode ? kFogHalfWidth : (wideMode ? kWideHalfWidth : 1.5f));
         // La luz aparece poco a poco (250 ms) al cambiar de modo.
         const long sinceChange = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - g_modeChangeTime).count();
         const float fade = std::min(1.0f, 0.25f + 0.75f * static_cast<float>(sinceChange) / 250.0f);
-        const unsigned char r = static_cast<unsigned char>((high ? kHighR : (fogMode ? kFogR : kLowR)) * fade);
-        const unsigned char g = static_cast<unsigned char>((high ? kHighG : (fogMode ? kFogG : kLowG)) * fade);
-        const unsigned char b = static_cast<unsigned char>((high ? kHighB : (fogMode ? kFogB : kLowB)) * fade);
+        const unsigned char r = static_cast<unsigned char>((high ? kHighR : (fogMode ? kFogR : (wideMode ? kWideR : kLowR))) * fade);
+        const unsigned char g = static_cast<unsigned char>((high ? kHighG : (fogMode ? kFogG : (wideMode ? kWideG : kLowG))) * fade);
+        const unsigned char b = static_cast<unsigned char>((high ? kHighB : (fogMode ? kFogB : (wideMode ? kWideB : kLowB))) * fade);
 
         const CVector position = vehicle->GetPosition();
         const CVector right = vehicle->GetRight();
@@ -390,7 +399,7 @@ namespace {
 
     void AddAuxiliaryHeadlights(CVehicle* vehicle) {
         if (!vehicle || !vehicle->GetMatrix()) return;
-        if (!g_flashActive && g_mode != LightMode::Low && g_mode != LightMode::High && g_mode != LightMode::Fog) return;
+        if (!g_flashActive && g_mode != LightMode::Low && g_mode != LightMode::High && g_mode != LightMode::Fog && g_mode != LightMode::Wide) return;
         const LightMode lightMode = g_flashActive ? LightMode::High : g_mode;
 
         const CVector position = vehicle->GetPosition();
@@ -400,15 +409,15 @@ namespace {
         const float lateral = 0.42f;
         const float forwardOffset = 1.55f;
         const float height = 0.48f;
-        const float range = (lightMode == LightMode::High) ? 72.0f : (lightMode == LightMode::Fog ? 27.0f : 25.0f);
-        const float intensity = (lightMode == LightMode::High) ? 1.15f : (lightMode == LightMode::Fog ? 0.72f : 0.55f);
+        const float range = (lightMode == LightMode::High) ? 72.0f : (lightMode == LightMode::Fog ? 27.0f : (lightMode == LightMode::Wide ? 32.0f : 25.0f));
+        const float intensity = (lightMode == LightMode::High) ? 1.15f : (lightMode == LightMode::Fog ? 0.72f : (lightMode == LightMode::Wide ? 0.80f : 0.55f));
         const CVector direction = forward;
 
         const CVector leftLamp = position - right * lateral + forward * forwardOffset + up * height;
         const CVector rightLamp = position + right * lateral + forward * forwardOffset + up * height;
 
         const u8 fog = (lightMode == LightMode::Fog) ? FOGEFF_ON : FOGEFF_OFF;
-        const float spread = (lightMode == LightMode::Fog) ? 0.20f : 0.0f;
+        const float spread = (lightMode == LightMode::Fog) ? 0.20f : (lightMode == LightMode::Wide ? 0.35f : 0.0f);
         CPointLights::AddLight(PLTYPE_SPOTLIGHT, leftLamp, direction + right * spread, range,
             intensity, intensity, intensity, fog, false, vehicle);
         CPointLights::AddLight(PLTYPE_SPOTLIGHT, rightLamp, direction - right * spread, range,
@@ -449,7 +458,7 @@ namespace {
 
 
     RwTexture* LoadButtonTexture(int index) {
-        if(index<0||index>=5) return nullptr;
+        if(index<0||index>=kButtonCount) return nullptr;
         if(g_buttonTextureAttempted[index]) return g_buttonTextures[index];
         g_buttonTextureAttempted[index]=true;
         PrepareTextureDirectory();
@@ -487,7 +496,7 @@ namespace {
 
     void SetDefaultLayout(float sw,float sh) {
         const float scale=sh/448.0f, size=43.0f*scale, gap=7.0f*scale;
-        const float total=5.0f*size+4.0f*gap;
+        const float total=kButtonCount*size+(kButtonCount-1)*gap;
         const float start=(sw-total)*0.5f, y=sh-10.0f*scale-size;
         for(int i=0;i<kButtonCount;++i) g_buttons[i]={start+i*(size+gap),y,size};
     }
@@ -526,7 +535,7 @@ namespace {
         const CRGBA fill=selected?color:CRGBA((unsigned char)(color.r*0.48f),(unsigned char)(color.g*0.48f),(unsigned char)(color.b*0.48f),210);
         CRect outer(x-2,y+size+2,x+size+2,y-2),inner(x,y+size,x+size,y);
         CSprite2d::DrawRect(outer,selected?CRGBA(255,235,80,255):border);
-        RwTexture* texture=index<5?LoadButtonTexture(index):nullptr;
+        RwTexture* texture=index<kButtonCount?LoadButtonTexture(index):nullptr;
         if(texture) {
             g_buttonSprites[index].m_pTexture=texture;
             g_buttonSprites[index].Draw(x,y,size,size,CRGBA(255,255,255,selected?255:210));
@@ -555,10 +564,10 @@ namespace {
             layoutLogged=true;
             Log("pantalla: %.0fx%.0f boton0 x=%.0f y=%.0f tam=%.0f boton4 x=%.0f",sw,sh,g_buttons[0].x,g_buttons[0].y,g_buttons[0].size,g_buttons[4].x);
         }
-        const CRGBA colors[kButtonCount]={CRGBA(20,220,75,235),CRGBA(205,210,215,235),CRGBA(20,145,245,235),CRGBA(35,190,210,235),CRGBA(245,180,35,235)};
+        const CRGBA colors[kButtonCount]={CRGBA(20,220,75,235),CRGBA(205,210,215,235),CRGBA(20,145,245,235),CRGBA(35,190,210,235),CRGBA(235,130,45,235),CRGBA(245,180,35,235)};
         for(int i=0;i<kButtonCount;++i)
             DrawButton(g_buttons[i].x,g_buttons[i].y,g_buttons[i].size,i,colors[i],
-                (i==0&&g_mode==LightMode::Low)||(i==1&&g_mode==LightMode::Off)||(i==2&&g_mode==LightMode::High)||(i==3&&g_mode==LightMode::Fog));
+                (i==0&&g_mode==LightMode::Low)||(i==1&&g_mode==LightMode::Off)||(i==2&&g_mode==LightMode::High)||(i==3&&g_mode==LightMode::Fog)||(i==4&&g_mode==LightMode::Wide));
         if(g_editMode) CSprite2d::DrawRect(CRect(10,70,110,35),CRGBA(245,180,35,235));
     }
 
@@ -576,7 +585,8 @@ namespace {
             case 1:SetMode(LightMode::Off);break;
             case 2:SetMode(LightMode::High);break;
             case 3:SetMode(LightMode::Fog);break;
-            case 4:g_flashActive=true;g_flashUntil=now+std::chrono::milliseconds(200);Log("saludo: destello iniciado duracion_ms=200 modo_anterior=%s",LightModeLabel(g_mode));break;
+            case 4:SetMode(LightMode::Wide);break;
+            case 5:g_flashActive=true;g_flashUntil=now+std::chrono::milliseconds(200);Log("saludo: destello iniciado duracion_ms=200 modo_anterior=%s",LightModeLabel(g_mode));break;
             default:break;
         }
     }
@@ -648,7 +658,7 @@ namespace {
 }
 
 ON_MOD_LOAD() {
-    Log("==== VehicleLights 0.1.8: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
+    Log("==== VehicleLights %s: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", VL_VERSION, sizeof(void*));
     PrepareTextureDirectory();
 
     Events::drawHudEvent += []() {
