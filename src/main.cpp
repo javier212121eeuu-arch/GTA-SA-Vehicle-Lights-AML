@@ -785,7 +785,9 @@ ON_MOD_LOAD() {
         ApplyMode(current);
         AddAuxiliaryHeadlights(current);
         AddGroundBeams(current);
-        vl::glare::Process(current, g_mode, g_flashActive, g_settingsPath, g_cfg.spotSide, g_cfg.spotForward, g_cfg.spotHeight);
+        char glareTexturePath[640] = {};
+        if (g_baseDirectory[0]) std::snprintf(glareTexturePath, sizeof(glareTexturePath), "%s/skin/texturas/destello_faro.png", g_baseDirectory);
+        vl::glare::Process(current, g_mode, g_flashActive, g_settingsPath, g_cfg.spotSide, g_cfg.spotForward, g_cfg.spotHeight, glareTexturePath);
 
         if (logNow) {
             Log("vehiculo: permitido=si tipo_auto=%d tipo_moto=%d",current->IsAutomobile()||current->IsMonsterTruck()||current->IsQuad(),current->IsBike());
