@@ -500,11 +500,8 @@ namespace {
             intensity, intensity, intensity, fog, false, vehicle);
         CPointLights::AddLight(PLTYPE_SPOTLIGHT, rightLamp, direction - right * spread, range,
             intensity, intensity, intensity, fog, false, vehicle);
-        if (lightMode == LightMode::Fog) {
-            const CVector centerLamp = position + forward * forwardOffset + up * height;
-            CPointLights::AddLight(PLTYPE_SPOTLIGHT, centerLamp, direction, range,
-                intensity * 0.75f, intensity * 0.75f, intensity * 0.75f, fog, false, vehicle);
-        }
+        // Se mantienen solo los dos focos laterales: uno por cada faro delantero.
+        // Evita el tercer foco central adicional en el modo niebla.
     }
 
     void ApplyMode(CVehicle* vehicle) {
