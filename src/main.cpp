@@ -29,7 +29,7 @@
 
 #include "LightMode.h"
 
-MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.6-dev, Jhonny)
+MYMOD(net.jhonny.vehiclelights, Vehicle Lights Controller, 0.1.7-dev, Jhonny)
 
 namespace {
     // El log se escribe en varias carpetas a la vez; la que exista, queda.
@@ -120,6 +120,7 @@ namespace {
     const char* g_buttonFiles[kButtonTextureCount]={"boton_bajas.png","boton_apagado.png","boton_altas.png","boton_niebla.png","boton_saludo.png","boton_amplia.png"};
     const char* g_buttonLabels[kButtonTextureCount]={"BAJAS","APAGADO","ALTAS","NIEBLA","SALUDO","AMPLIA"};
     const char* g_effectFiles[3]={"corona_faro.png","destello_saludo.png","reflejo_suelo.png"};
+    RwTexture* g_perPixelHeadlightTexture=nullptr;
     char g_textureBase[512]={};
     std::vector<std::string> g_textureDirectories;
     bool g_textureDirectoryReady=false;
@@ -224,6 +225,8 @@ namespace {
         LoadTextureSearchPaths();
         for(int i=0;i<8;++i) { g_beamTextures[i].attempted=true; g_beamTextures[i].texture=DecodeTextureFile(g_beamTextures[i].fileName,g_beamTextures[i].label,true); }
         for(int i=0;i<kButtonTextureCount;++i) { g_buttonTextureAttempted[i]=true; g_buttonTextures[i]=DecodeTextureFile(g_buttonFiles[i],g_buttonLabels[i],false); }
+        // Textura suave del paquete PerPixelHeadlight: se integra al sistema RenderWare del mod.
+        g_perPixelHeadlightTexture=DecodeTextureFile("headlight.png","PERPIXEL_HEADLIGHT",false);
         for(const char* name:g_effectFiles) {
             std::string path; long long bytes=0;
             if(FindTextureFile(name,path,bytes)) Log("PNG efecto %s: carpeta=%s tamano=%lld decode=no_solicitado solo_verificacion=si",name,path.c_str(),bytes);
@@ -234,7 +237,9 @@ namespace {
     RwTexture* GetModeBeamTexture(BeamTextureMode mode,bool motorcycle) {
         const int index=(motorcycle?4:0)+static_cast<int>(mode);
         if(index<0||index>=8) return GetHeadlightTexture();
-        return g_beamTextures[index].texture?g_beamTextures[index].texture:GetHeadlightTexture();
+        if(g_beamTextures[index].texture) return g_beamTextures[index].texture;
+        if(g_perPixelHeadlightTexture) return g_perPixelHeadlightTexture;
+        return GetHeadlightTexture();
     }
 
     // Haz con textura proyectado sobre la pista, uno por faro.
@@ -269,17 +274,17 @@ namespace {
         if (fl < 0.01f || rl < 0.01f) return;
         fx /= fl; fy /= fl; rx /= rl; ry /= rl;
 
-        const float lateral = 0.42f;
-        const bool singleLamp = !vehicle->IsBike();
-        const int firstSide = singleLamp ? 0 : -1;
-        const int lastSide = singleLamp ? 0 : 1;
-        for (int side = firstSide; side <= lastSide; side += 2) {
+        // Los automoviles proyectan un haz por faro; las motos conservan su faro central.
+        const float lateral = vehicle->IsBike() ? 0.0f : 0.42f;
+        const int firstSide = vehicle->IsBike() ? 0 : -1;
+        const int lastSide = vehicle->IsBike() ? 0 : 1;
+        for (int side = firstSide; side <= lastSide; side += (firstSide == 0 ? 1 : 2)) {
             CVector center;
             center.x = position.x + rx * (lateral * side) + fx * (g_beamStartMeters + halfLen);
             center.y = position.y + ry * (lateral * side) + fy * (g_beamStartMeters + halfLen);
             center.z = position.z;
 
-            const int id = 0x4C4900 + (side > 0 ? 2 : 1);
+            const int id = 0x4C4900 + (side < 0 ? 1 : (side > 0 ? 2 : 3));
             CShadows::StoreCarLightShadow(vehicle, id, tex, &center,
                 fx * halfLen * kBeamFlip, fy * halfLen * kBeamFlip,
                 rx * halfWid, ry * halfWid, r, g, b, 7.0f);
@@ -817,7 +822,7 @@ namespace {
 }
 
 ON_MOD_LOAD() {
-    Log("==== VehicleLights 0.1.6-dev: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
+    Log("==== VehicleLights 0.1.7-dev: ON_MOD_LOAD ejecutado (puntero=%zu bytes) ====", sizeof(void*));
     PrepareTextureDirectory();
 
     Events::drawHudEvent += []() {

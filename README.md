@@ -26,3 +26,11 @@ Los focos auxiliares usan la matriz del vehículo para ubicarse junto a los faro
 - No se usan offsets de PC ni direcciones fijas añadidas manualmente.
 - La compilación y las pruebas de estado no sustituyen la prueba dentro del juego.
 - Si hay parpadeo, exceso de iluminación o cierres, revisar logs y ajustar parámetros de focos auxiliares.
+
+## Integración de la textura PerPixelHeadlight
+
+- El mod puede cargar `headlight.png` desde cualquiera de las carpetas configuradas en `[RUTAS]` / `carpetas_textura` (por defecto se incluye la carpeta `textures`).
+- La textura se usa como máscara suave para los haces proyectados en el suelo mediante `CShadows::StoreCarLightShadow`; los automóviles reciben un haz por cada lado y las motos conservan un haz central.
+- Si no se encuentra `headlight.png`, el mod mantiene el comportamiento anterior y recurre a la textura de faros del juego.
+- Esta integración reutiliza el cargador PNG/RenderWare del plugin. No carga `libheadlight.so` ni `libheadlight64.so` en paralelo.
+- Importante: la textura no reconstruye los shaders ni el efecto per-pixel original del binario cerrado; integra su máscara visual en el sistema de haces que ya tiene Vehicle Lights.
