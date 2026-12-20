@@ -23,20 +23,20 @@ struct Settings {
     // ---- general ----
     int   invertBeam = 0;            // 1 = invierte el sentido del haz
     float globalBrightness = 1.0f;   // multiplica el brillo de todos los haces
-    float reflectionStrength = 0.35f;
+    float reflectionStrength = 0.0f;
     float fadeMs = 250.0f;           // tiempo en que la luz aparece al cambiar de modo
     float flashMs = 200.0f;          // duracion del destello del boton SALUDO (0 = desactivado)
 
     // ---- posicion de los haces en el piso (indice 0 = carro, 1 = moto) ----
-    float beamStart[2]   = {1.7f, 1.7f};    // distancia al frente donde empieza el haz
-    float beamSpacing[2] = {0.60f, 0.25f};  // separacion de cada haz respecto al centro
+    float beamStart[2]   = {2.0f, 2.0f};    // borde delantero del haz, alineado con la posicion de los faros
+    float beamSpacing[2] = {0.42f, 0.25f};  // separacion de cada haz respecto al centro
     float beamShift[2]   = {0.0f, 0.0f};    // desplaza el par de haces (+ derecha, - izquierda)
     float beamZ = 0.0f;                     // altura extra del haz
 
     // ---- focos auxiliares (iluminan el entorno; son los que dan el destello) ----
     int   spotsEnabled = 1;
     float spotSide = 0.42f;
-    float spotForward = 1.55f;
+    float spotForward = 2.0f;
     float spotHeight = 0.48f;
 
     // indices: 0 baja, 1 alta, 2 niebla, 3 amplia

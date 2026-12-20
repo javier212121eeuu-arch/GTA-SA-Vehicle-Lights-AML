@@ -26,6 +26,7 @@
 
 #include "LightMode.h"
 #include "Settings.h"
+#include "Glare.h"
 
 #define VL_VERSION "0.3.0"
 
@@ -193,16 +194,9 @@ namespace {
         return stat(path, &info) == 0 && S_ISREG(info.st_mode);
     }
 
-    // Busca el PNG primero en la carpeta especial (iconos_botones o efectos_luces_suelo),
-    // despues en skin/<carpeta especial> y por ultimo en configs/VehicleLights/textures.
+    // Busca los PNG en skin/iconos o skin/texturas y conserva el respaldo de VehicleLights/textures.
     // Devuelve true si lo encontro.
     bool FindTextureFile(const char* specialFolder, const char* fileName, char* out, size_t outSize) {
-        if (g_baseDirectory[0]) {
-            std::snprintf(out, outSize, "%s/%s/%s", g_baseDirectory, specialFolder, fileName);
-            Log("texturas: buscando %s", out);
-            if (FileExists(out)) return true;
-        }
-        // NUEVO: tambien busca en <base>/skin/<carpeta especial>/
         if (g_baseDirectory[0]) {
             std::snprintf(out, outSize, "%s/skin/%s/%s", g_baseDirectory, specialFolder, fileName);
             Log("texturas: buscando %s", out);
@@ -242,12 +236,13 @@ namespace {
             char* slash = std::strrchr(tmp, '/');
             if (slash && slash != tmp) *slash = '\0';
             std::snprintf(g_baseDirectory, sizeof(g_baseDirectory), "%s", tmp);
-            const char* specials[] = {"iconos_botones", "efectos_luces_suelo"};
-            for (const char* name : specials) {
-                char dir[560];
-                std::snprintf(dir, sizeof(dir), "%s/%s", g_baseDirectory, name);
-                Log("texturas: carpeta %s estado=%s", dir, EnsureDirectory(dir) ? "lista" : "error");
-            }
+            char skin[560], icons[600], textures[600];
+            std::snprintf(skin, sizeof(skin), "%s/skin", g_baseDirectory);
+            std::snprintf(icons, sizeof(icons), "%s/iconos", skin);
+            std::snprintf(textures, sizeof(textures), "%s/texturas", skin);
+            Log("texturas: carpeta %s estado=%s", skin, EnsureDirectory(skin) ? "lista" : "error");
+            Log("texturas: carpeta %s estado=%s", icons, EnsureDirectory(icons) ? "lista" : "error");
+            Log("texturas: carpeta %s estado=%s", textures, EnsureDirectory(textures) ? "lista" : "error");
         }
         char root[512];
         std::snprintf(root, sizeof(root), "%s%sVehicleLights",
@@ -333,7 +328,7 @@ namespace {
         state.attempted = true;
         PrepareTextureDirectory();
         char path[640];
-        if (!FindTextureFile("efectos_luces_suelo", state.fileName, path, sizeof(path))) {
+        if (!FindTextureFile("texturas", state.fileName, path, sizeof(path))) {
             Log("PNG %s: no encontrado en ninguna carpeta; usando textura original", state.fileName);
             return fallback();
         }
@@ -409,7 +404,7 @@ namespace {
             std::chrono::steady_clock::now() - g_modeChangeTime).count();
         const float fade = (g_flashActive || g_cfg.fadeMs < 1.0f) ? 1.0f :
             std::min(1.0f, 0.25f + 0.75f * static_cast<float>(sinceChange) / g_cfg.fadeMs);
-        const float gain = fade * ms.brightness * g_cfg.globalBrightness;
+        const float gain = fade * ms.brightness * g_cfg.globalBrightness * vl::glare::BeamMult();
         const unsigned char r = ToByte(ms.color[0] * gain);
         const unsigned char g = ToByte(ms.color[1] * gain);
         const unsigned char b = ToByte(ms.color[2] * gain);
@@ -483,7 +478,7 @@ namespace {
         if (!g_flashActive && g_mode == LightMode::Off) return;
         const LightMode lightMode = g_flashActive ? LightMode::High : g_mode;
         const vl::ModeSettings& ms = g_cfg.mode[ModeIndex(lightMode)];
-        const float intensity = ms.spotIntensity;
+        const float intensity = ms.spotIntensity * vl::glare::SpotMult();
         if (intensity <= 0.001f) return;
         const float range = ms.spotRange;
 
@@ -505,11 +500,8 @@ namespace {
             intensity, intensity, intensity, fog, false, vehicle);
         CPointLights::AddLight(PLTYPE_SPOTLIGHT, rightLamp, direction - right * spread, range,
             intensity, intensity, intensity, fog, false, vehicle);
-        if (lightMode == LightMode::Fog) {
-            const CVector centerLamp = position + forward * forwardOffset + up * height;
-            CPointLights::AddLight(PLTYPE_SPOTLIGHT, centerLamp, direction, range,
-                intensity * 0.75f, intensity * 0.75f, intensity * 0.75f, fog, false, vehicle);
-        }
+        // Se mantienen solo los dos focos laterales: uno por cada faro delantero.
+        // Evita el tercer foco central adicional en el modo niebla.
     }
 
     void ApplyMode(CVehicle* vehicle) {
@@ -546,7 +538,7 @@ namespace {
         g_buttonTextureAttempted[index]=true;
         PrepareTextureDirectory();
         char path[640];
-        if(!FindTextureFile("iconos_botones",g_buttonFiles[index],path,sizeof(path))) {
+        if(!FindTextureFile("iconos",g_buttonFiles[index],path,sizeof(path))) {
             Log("boton %s: archivo=%s no encontrado; respaldo_solido=si",g_buttonLabels[index],g_buttonFiles[index]); return nullptr;
         }
         int w=0,h=0,c=0;
@@ -663,6 +655,7 @@ namespace {
 
     void PerformButton(int index, std::chrono::steady_clock::time_point now) {
         g_modeChangeTime = now;
+        { const int lvl = vl::glare::OnButton(index, g_mode); if (lvl >= 0) Log("nivel de intensidad -> %d", lvl); }
         switch(index) {
             case 0:SetMode(LightMode::Low);break;
             case 1:SetMode(LightMode::Off);break;
@@ -792,6 +785,9 @@ ON_MOD_LOAD() {
         ApplyMode(current);
         AddAuxiliaryHeadlights(current);
         AddGroundBeams(current);
+        char glareTexturePath[640] = {};
+        if (g_baseDirectory[0]) std::snprintf(glareTexturePath, sizeof(glareTexturePath), "%s/skin/texturas/destello_faro.png", g_baseDirectory);
+        vl::glare::Process(current, g_mode, g_flashActive, g_settingsPath, g_cfg.spotSide, g_cfg.spotForward, g_cfg.spotHeight, glareTexturePath);
 
         if (logNow) {
             Log("vehiculo: permitido=si tipo_auto=%d tipo_moto=%d",current->IsAutomobile()||current->IsMonsterTruck()||current->IsQuad(),current->IsBike());
