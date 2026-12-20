@@ -48,6 +48,37 @@ inline int& LevelIdx() { static int v = 0; return v; }
 inline char* PathBuf() { static char p[640] = {}; return p; }
 inline long long& Stamp() { static long long s = -2; return s; }
 inline unsigned& Tick() { static unsigned t = 0; return t; }
+inline RwTexture*& CustomTexture() { static RwTexture* t = nullptr; return t; }
+inline bool& CustomTextureAttempted() { static bool v = false; return v; }
+
+inline RwTexture* LoadCustomTexture(const char* path) {
+    if (CustomTextureAttempted()) return CustomTexture();
+    CustomTextureAttempted() = true;
+    if (!path || !path[0]) return nullptr;
+    int width = 0, height = 0, channels = 0;
+    stbi_uc* pixels = stbi_load(path, &width, &height, &channels, 4);
+    if (!pixels) return nullptr;
+    if (width != 512 || height != 512) {
+        stbi_image_free(pixels);
+        return nullptr;
+    }
+    RwImage* image = RwImageCreate(width, height, 32);
+    if (!image || !RwImageAllocatePixels(image) || !image->cpPixels || image->stride < width * 4) {
+        if (image) RwImageDestroy(image);
+        stbi_image_free(pixels);
+        return nullptr;
+    }
+    for (int y = 0; y < height; ++y)
+        std::memcpy(image->cpPixels + y * image->stride, pixels + y * width * 4, width * 4);
+    stbi_image_free(pixels);
+    CustomTexture() = TextureUtils::CreateFromImage(image, "destello_faro.png", rwFILTERLINEAR);
+    RwImageDestroy(image);
+    if (!CustomTexture() || !CustomTexture()->raster) {
+        if (CustomTexture()) RwTextureDestroy(CustomTexture());
+        CustomTexture() = nullptr;
+    }
+    return CustomTexture();
+}
 
 inline long long StampOf(const char* path) {
     struct stat st {};
@@ -214,7 +245,7 @@ inline int OnButton(int buttonIndex, LightMode current) {
 
 // Una vez por cuadro para el vehiculo del jugador.
 inline void Process(CVehicle* v, LightMode mode, bool flashActive, const char* settingsPath,
-                    float lateral, float forwardOff, float height) {
+                    float lateral, float forwardOff, float height, const char* texturePath) {
     if (!v || !v->GetMatrix()) return;
     detail::Reload(settingsPath);
     const Config& c = detail::Cfg();
@@ -234,6 +265,9 @@ inline void Process(CVehicle* v, LightMode mode, bool flashActive, const char* s
     const CVector cam = TheCamera.GetPosition();
     const float range2 = c.range * c.range;
     const float sizeMul = std::sqrt(lv.glare);
+
+    RwTexture* customFlare = detail::LoadCustomTexture(texturePath);
+    if (!customFlare) return;
 
     const bool bike = v->IsBike();
     for (int side = bike ? 0 : -1; side <= (bike ? 0 : 1); side += 2) {
@@ -255,7 +289,7 @@ inline void Process(CVehicle* v, LightMode mode, bool flashActive, const char* s
             reinterpret_cast<uintptr_t>(v) + 0x4C4A00 + static_cast<uintptr_t>(side + 1), v,
             static_cast<u8>(c.modeColor[mi][0]), static_cast<u8>(c.modeColor[mi][1]),
             static_cast<u8>(c.modeColor[mi][2]), static_cast<u8>(inten),
-            lamp, size, c.range, CORONATYPE_HEADLIGHT, FLARETYPE_HEADLIGHTS,
+            lamp, size, c.range, customFlare, FLARETYPE_NONE,
             0, 1, 0, 0.0f, false, 0.0f, false, 1.0f, false, false);
     }
 }
