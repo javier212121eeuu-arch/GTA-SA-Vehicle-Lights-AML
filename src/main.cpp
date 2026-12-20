@@ -194,16 +194,9 @@ namespace {
         return stat(path, &info) == 0 && S_ISREG(info.st_mode);
     }
 
-    // Busca el PNG primero en la carpeta especial (iconos_botones o efectos_luces_suelo),
-    // despues en skin/<carpeta especial> y por ultimo en configs/VehicleLights/textures.
+    // Busca los PNG en skin/iconos o skin/texturas y conserva el respaldo de VehicleLights/textures.
     // Devuelve true si lo encontro.
     bool FindTextureFile(const char* specialFolder, const char* fileName, char* out, size_t outSize) {
-        if (g_baseDirectory[0]) {
-            std::snprintf(out, outSize, "%s/%s/%s", g_baseDirectory, specialFolder, fileName);
-            Log("texturas: buscando %s", out);
-            if (FileExists(out)) return true;
-        }
-        // NUEVO: tambien busca en <base>/skin/<carpeta especial>/
         if (g_baseDirectory[0]) {
             std::snprintf(out, outSize, "%s/skin/%s/%s", g_baseDirectory, specialFolder, fileName);
             Log("texturas: buscando %s", out);
@@ -243,12 +236,13 @@ namespace {
             char* slash = std::strrchr(tmp, '/');
             if (slash && slash != tmp) *slash = '\0';
             std::snprintf(g_baseDirectory, sizeof(g_baseDirectory), "%s", tmp);
-            const char* specials[] = {"iconos_botones", "efectos_luces_suelo"};
-            for (const char* name : specials) {
-                char dir[560];
-                std::snprintf(dir, sizeof(dir), "%s/%s", g_baseDirectory, name);
-                Log("texturas: carpeta %s estado=%s", dir, EnsureDirectory(dir) ? "lista" : "error");
-            }
+            char skin[560], icons[600], textures[600];
+            std::snprintf(skin, sizeof(skin), "%s/skin", g_baseDirectory);
+            std::snprintf(icons, sizeof(icons), "%s/iconos", skin);
+            std::snprintf(textures, sizeof(textures), "%s/texturas", skin);
+            Log("texturas: carpeta %s estado=%s", skin, EnsureDirectory(skin) ? "lista" : "error");
+            Log("texturas: carpeta %s estado=%s", icons, EnsureDirectory(icons) ? "lista" : "error");
+            Log("texturas: carpeta %s estado=%s", textures, EnsureDirectory(textures) ? "lista" : "error");
         }
         char root[512];
         std::snprintf(root, sizeof(root), "%s%sVehicleLights",
@@ -334,7 +328,7 @@ namespace {
         state.attempted = true;
         PrepareTextureDirectory();
         char path[640];
-        if (!FindTextureFile("efectos_luces_suelo", state.fileName, path, sizeof(path))) {
+        if (!FindTextureFile("texturas", state.fileName, path, sizeof(path))) {
             Log("PNG %s: no encontrado en ninguna carpeta; usando textura original", state.fileName);
             return fallback();
         }
@@ -547,7 +541,7 @@ namespace {
         g_buttonTextureAttempted[index]=true;
         PrepareTextureDirectory();
         char path[640];
-        if(!FindTextureFile("iconos_botones",g_buttonFiles[index],path,sizeof(path))) {
+        if(!FindTextureFile("iconos",g_buttonFiles[index],path,sizeof(path))) {
             Log("boton %s: archivo=%s no encontrado; respaldo_solido=si",g_buttonLabels[index],g_buttonFiles[index]); return nullptr;
         }
         int w=0,h=0,c=0;
